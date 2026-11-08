@@ -1,3 +1,4 @@
+# GitHub'a yüklersen APK'yı bulutta derler (Android Studio kurmadan): Actions → "Android APK" → Artifacts → app-debug.apk
 name: Android APK
 on: [workflow_dispatch, push]
 jobs:
@@ -9,7 +10,7 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
-      - run: npm install
+      - run: npm ci
       - run: npx cap sync android
       - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
