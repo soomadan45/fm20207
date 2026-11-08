@@ -1,11 +1,7 @@
 {
-	"appId": "com.example.fm2027",
-	"appName": "FM 2027",
-	"webDir": "www",
-	"server": {
-		"androidScheme": "https"
-	},
-	"android": {
-		"allowMixedContent": false
-	}
+  "appId": "com.example.fm2027",
+  "appName": "FM 2027",
+  "webDir": "www",
+  "server": { "androidScheme": "https" },
+  "android": { "allowMixedContent": false }
 }
