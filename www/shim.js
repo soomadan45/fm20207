@@ -5,6 +5,7 @@
   let seq = 0; const waits = {}; let readyRes; const ready = new Promise(r => readyRes = r);
   worker.onmessage = (ev) => {
     const m = ev.data;
+    if (m.type === 'progress') { if (window.FM_PROGRESS) window.FM_PROGRESS(m.p, m.label); window.FM_PROG = m; return; }
     if (m.type === 'ready') { readyRes(); return; }
     if (m.type === 'error') { window.FM_BOOT_ERROR = m.error; readyRes(); return; }
     const w = waits[m.id]; if (w) { delete waits[m.id]; w(m); }

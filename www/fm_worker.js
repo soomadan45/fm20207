@@ -3,18 +3,24 @@
 importScripts('pyodide/pyodide.js');
 const PKGS = ['numpy','sqlalchemy','pydantic','pydantic_core','anyio','sniffio','annotated-types','typing-extensions','httpx','idna','ssl','sqlite3','hashlib','openssl'];
 let py, ready = null;
+const prog = (p, label) => postMessage({ type: 'progress', p, label });
 
 async function init() {
+  prog(5, 'Oyun motoru açılıyor');
   py = await loadPyodide({ indexURL: 'pyodide/' });
+  prog(25, 'Kütüphaneler yükleniyor');
   await py.loadPackage(PKGS);
+  prog(55, 'Oyun dosyaları hazırlanıyor');
   const manifest = await (await fetch('bundle/manifest.json')).json();
   for (const f of manifest.wheels) {
     py.FS.writeFile('/tmp/' + f, new Uint8Array(await (await fetch('bundle/wheels/' + f)).arrayBuffer()));
   }
   py.FS.writeFile('/tmp/app.zip', new Uint8Array(await (await fetch('bundle/app.zip')).arrayBuffer()));
+  prog(70, 'Kayıt dosyası okunuyor');
   py.FS.mkdirTree('/data');
   py.FS.mount(py.FS.filesystems.IDBFS, {}, '/data');
   await new Promise((res, rej) => py.FS.syncfs(true, e => e ? rej(e) : res()));
+  prog(80, 'Oyun veritabanı kuruluyor');
   py.runPython(`
 import zipfile, glob, sys, os, json, asyncio
 os.makedirs('/home/pyodide/site', exist_ok=True)
@@ -47,6 +53,7 @@ async def call(method, path, body, headers):
     return out['status'], out['body'].decode()
 `);
   py.globals.set('_dummy', 0);
+  prog(100, 'Hazır');
 }
 
 function persist() { return new Promise((res) => py.FS.syncfs(false, () => res())); }
