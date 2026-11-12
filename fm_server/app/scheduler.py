@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from . import config, models, runner, events, economy, market, development, continental, cup, coach, league as lg, clubnames
+from . import config, models, runner, events, economy, market, development, continental, cup, coach, league as lg, clubnames, ops
 from .generator import make_squad, make_player
 import random
 
@@ -164,6 +164,9 @@ def apply_rollover(db: Session, region: models.Region, leagues: list[models.Leag
             kids = [by_pos[(l.level + 1, 2 * l.number - 1)], by_pos[(l.level + 1, 2 * l.number)]]
             for i, cid in enumerate(down):
                 moves[cid] = kids[i % 2].id; report[cid] = "relegated"
+    for cid, inf_ in info.items():
+        ops.settle_goal(db, clubs[cid], inf_["pos"])
+    ops.return_loans(db, leagues[0].season)
     for cid, new_league in moves.items():
         clubs[cid].league_id = new_league
     # alt seviyede: dusen yapay zeka kulupleri yeni yapay zeka kulupleriyle degisir

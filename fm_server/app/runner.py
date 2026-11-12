@@ -2,7 +2,7 @@
 import json, os, random
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from . import config, models, economy, continental, cup, tactics, coach, infra, club_life
+from . import config, models, economy, continental, cup, tactics, coach, infra, club_life, discipline, ops
 from .engine import TeamSetup, play_half, player_rating
 
 FORM_COUNTS = {"4-4-2": (4, 4, 2), "4-3-3": (4, 3, 3), "3-5-2": (3, 5, 2), "4-5-1": (4, 5, 1)}
@@ -15,8 +15,8 @@ def _pdict(p: models.Player) -> dict:
             "bonus": config.DEV["bonus_academy"] if p.origin == "academy" else 0.0}
 
 
-def auto_lineup(players: list[models.Player], formation="4-4-2") -> list[int]:
-    ok = [p for p in players if p.injured_matches == 0] or players
+def auto_lineup(players: list[models.Player], formation="4-4-2", banned=()) -> list[int]:
+    ok = [p for p in players if p.injured_matches == 0 and p.id not in banned] or [p for p in players if p.id not in banned] or players
     d, m, a = FORM_COUNTS[formation]
     pick = []
     for pos, n in (("GK", 1), ("DEF", d), ("MID", m), ("ATT", a)):
@@ -34,12 +34,22 @@ def build_setup(db: Session, club: models.Club, starters: list[int] | None = Non
     players = db.scalars(select(models.Player).where(models.Player.club_id == club.id)).all()
     by_id = {p.id: p for p in players}
     lu = db.get(models.Lineup, club.id)
+    banned = discipline.banned_ids(db, club.id)
     if starters is None:
-        if lu and len(lu.starters) == 11 and all(i in by_id and by_id[i].injured_matches == 0 for i in lu.starters):
+        if lu and len(lu.starters) == 11 and all(i in by_id and by_id[i].injured_matches == 0 and i not in banned for i in lu.starters):
             starters, formation, commands = lu.starters, lu.formation, lu.commands
+        elif lu and len(lu.starters) == 11 and all(i in by_id and by_id[i].injured_matches == 0 for i in lu.starters):
+            # yalniz cezalilar var: cezalinin yerine ayni mevkideki en iyi uygun yedek girer, diger secimler korunur
+            starters, formation, commands = list(lu.starters), lu.formation, lu.commands
+            for k, i in enumerate(starters):
+                if i in banned:
+                    pool = sorted([p for p in players if p.position == by_id[i].position and p.id not in starters and p.injured_matches == 0 and p.id not in banned], key=lambda p: -player_rating(_pdict(p)))
+                    if pool: starters[k] = pool[0].id
+            if any(i in banned for i in starters):
+                formation = formation or "4-4-2"; starters, commands = auto_lineup(players, formation, banned), []
         else:
             formation = formation or "4-4-2"
-            starters, commands = auto_lineup(players, formation), []
+            starters, commands = auto_lineup(players, formation, banned), []
     xi = [_pdict(by_id[i]) for i in starters]
     bond_avg = config.ENGINE["ai_bond"]
     if club.owner_id is not None:
@@ -105,11 +115,12 @@ def run_half1(db: Session, match: models.Match) -> dict:
     hs, hx = build_setup(db, home, lk["home"]["starters"], lk["home"]["formation"], lk["home"]["commands"], lk["home"]["tac"])
     as_, ax = build_setup(db, away, lk["away"]["starters"], lk["away"]["formation"], lk["away"]["commands"], lk["away"]["tac"])
     light = _light(home, away)
-    ev = play_half(hs, as_, 1, match.seed, light=light)
+    ref = discipline.referee(match.seed)
+    ev = play_half(hs, as_, 1, match.seed, light=light, ref=ref)
     if not light: _store(match.id, 1, ev)
     match.state = {"g1": _goal_list(ev), "home": {"starters": hx, "formation": hs.formation, "commands": hs.commands, "tac": lk["home"]["tac"]},
                    "away": {"starters": ax, "formation": as_.formation, "commands": as_.commands, "tac": lk["away"]["tac"]},
-                   "h1": ev["score_after"]}
+                   "h1": ev["score_after"], "ref": ref, "d1": ev["discipline"]}
     match.status = "halftime"
     db.commit()
     return ev
@@ -119,9 +130,10 @@ def _apply_halftime(db, club: models.Club, snap: dict, ht: dict):
     starters = list(snap["starters"])
     formation = ht.get("formation") or snap["formation"]
     by_id = {p.id: p for p in db.scalars(select(models.Player).where(models.Player.club_id == club.id)).all()}
+    gone = set(snap.get("reds") or []); bans = discipline.banned_ids(db, club.id)
     for sub in (ht.get("subs") or [])[:3]:
         o, i = sub["out"], sub["in"]
-        if o in starters and i in by_id and i not in starters and by_id[i].injured_matches == 0:
+        if o in starters and o not in gone and i in by_id and i not in starters and by_id[i].injured_matches == 0 and i not in bans:
             starters[starters.index(o)] = i
     return build_setup(db, club, starters, formation, snap["commands"], snap.get("tac"))
 
@@ -130,16 +142,19 @@ def run_half2(db: Session, match: models.Match) -> dict:
     assert match.status == "halftime", "match_not_at_halftime"
     home, away = db.get(models.Club, match.home_id), db.get(models.Club, match.away_id)
     ht = match.halftime or {}
-    hs, hx = _apply_halftime(db, home, match.state["home"], ht.get("home", {}))
-    as_, ax = _apply_halftime(db, away, match.state["away"], ht.get("away", {}))
+    reds1 = (match.state.get("d1") or {}).get("reds") or []
+    hs, hx = _apply_halftime(db, home, {**match.state["home"], "reds": reds1}, ht.get("home", {}))
+    as_, ax = _apply_halftime(db, away, {**match.state["away"], "reds": reds1}, ht.get("away", {}))
     style = {"home": (ht.get("home") or {}).get("style", "balanced"), "away": (ht.get("away") or {}).get("style", "balanced")}
     light = _light(home, away)
-    ev = play_half(hs, as_, 2, match.seed, score=tuple(match.state["h1"]), style=style, light=light)
+    ref = match.state.get("ref") or discipline.referee(match.seed)
+    ev = play_half(hs, as_, 2, match.seed, score=tuple(match.state["h1"]), style=style, light=light, ref=ref, prior=match.state.get("d1"))
     if not light: _store(match.id, 2, ev)
     match.home_goals, match.away_goals = ev["score_after"]
     match.state = {**match.state, "final_starters": {"home": hx, "away": ax}}
     _record_stats(db, match, home, away, hx, ax, match.state.get("g1", []) + _goal_list(ev))
     match.status = "finished"
+    discipline.after_match(db, home, away, ev)
     _after_match(db, match, home, away, hx, ax)
     db.commit()
     return ev
@@ -214,6 +229,7 @@ def _after_match(db, match, home, away, hx, ax):
                 pts = st[club.id].points if club.id in st else 0
                 economy.settle_match(db, match, club, club.id == match.home_id, lvl, pts, st[club.id].played if club.id in st else 1)
                 mine_h = club.id == match.home_id
+                ops.loan_tick(db, club); ops.promises_after_match(db, club, played)
                 club_life.after_match(db, club, match.home_goals if mine_h else match.away_goals, match.away_goals if mine_h else match.home_goals, mine_h, match.away_id if mine_h else match.home_id)
     for side, club, xi_ in (("home", home, hx), ("away", away, ax)):
         if club.owner_id is not None:

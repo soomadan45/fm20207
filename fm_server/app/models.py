@@ -371,3 +371,74 @@ class ChatReport(Base):
     reporter_id: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
     __table_args__ = (UniqueConstraint("message_id", "reporter_id"),)
+
+
+class PlayerDiscipline(Base):
+    """Oyuncu disiplin durumu: birikmis sari kart ve kalan ceza maci (yalniz kart gorenler icin satir olusur)."""
+    __tablename__ = "player_discipline"
+    player_id: Mapped[int] = mapped_column(ForeignKey("players.id"), primary_key=True)
+    yellows: Mapped[int] = mapped_column(Integer, default=0)
+    ban: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class BoardGoal(Base):
+    """Yonetim kurulu sezon hedefi: ligi hedef sirada ya da daha iyi bitir. status: active | done | failed."""
+    __tablename__ = "board_goals"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), index=True)
+    season: Mapped[int] = mapped_column(Integer)
+    target_rank: Mapped[int] = mapped_column(Integer)
+    reward: Mapped[float] = mapped_column(Float, default=0.0)
+    status: Mapped[str] = mapped_column(String(8), default="active")
+    __table_args__ = (UniqueConstraint("club_id", "season"),)
+
+
+class ClubLoan(Base):
+    """Banka/yonetim kredisi. Her lig macinda taksit kasadan dusulur."""
+    __tablename__ = "club_loans"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), index=True)
+    principal: Mapped[float] = mapped_column(Float)
+    remaining: Mapped[float] = mapped_column(Float)          # faiz dahil kalan borc
+    per_match: Mapped[float] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(String(8), default="active")   # active | paid
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+
+
+class PlayerLoan(Base):
+    """Kiralik oyuncu (yapay zeka kulubunden): sezon sonunda sahibine doner."""
+    __tablename__ = "player_loans"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    player_id: Mapped[int] = mapped_column(ForeignKey("players.id"), index=True)
+    owner_club_id: Mapped[int] = mapped_column(Integer)
+    to_club_id: Mapped[int] = mapped_column(Integer, index=True)
+    season: Mapped[int] = mapped_column(Integer)
+    fee: Mapped[float] = mapped_column(Float, default=0.0)
+    orig_wage: Mapped[float] = mapped_column(Float, default=0.0)
+    orig_until: Mapped[int] = mapped_column(Integer, default=0)
+    orig_role: Mapped[str] = mapped_column(String(10), default="core")
+    status: Mapped[str] = mapped_column(String(8), default="active")    # active | returned
+
+
+class PlayerPromise(Base):
+    """Oyuncuya verilen oynama sozu: sonraki `left` lig macinda en az `target` kez ilk 11'de."""
+    __tablename__ = "player_promises"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    player_id: Mapped[int] = mapped_column(ForeignKey("players.id"), index=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), index=True)
+    season: Mapped[int] = mapped_column(Integer)
+    target: Mapped[int] = mapped_column(Integer)
+    left: Mapped[int] = mapped_column(Integer)
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(8), default="active")    # active | kept | broken
+
+
+class ScoutReport(Base):
+    __tablename__ = "scout_reports"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), index=True)
+    player_id: Mapped[int] = mapped_column(Integer, index=True)
+    season: Mapped[int] = mapped_column(Integer)
+    pot_lo: Mapped[int] = mapped_column(Integer)
+    pot_hi: Mapped[int] = mapped_column(Integer)
+    __table_args__ = (UniqueConstraint("club_id", "player_id"),)

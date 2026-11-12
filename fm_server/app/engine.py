@@ -92,7 +92,7 @@ def _mods(t: TeamSetup, state: dict, side: str, minute: int, scored: int, conced
     return att, de
 
 
-def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 0), style=None, light: bool = False) -> dict:
+def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 0), style=None, light: bool = False, ref=None, prior=None) -> dict:
     """Bir devreyi uretir. half = 1 veya 2. style: {'home': 'attack'|'balanced'|'defend', 'away': ...}"""
     rng = random.Random(seed * 10 + half)
     st = {"style": {"home": "balanced", "away": "balanced", **(style or {})}}
@@ -101,15 +101,20 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
     phases = []
     lr = {"home": line_ratings(home), "away": line_ratings(away)}
     teams = {"home": home, "away": away}
+    # hakem ve disiplin (belge: Hakem, Disiplin ve Futbol Kurallari): ayri rastgele akis kullanir; ref=None ise hic calismaz (eski sonuclar ayni)
+    prior = prior or {}
+    yel = {int(k): v for k, v in (prior.get("yellows") or {}).items()}
+    reds = list(prior.get("reds") or []); direct = list(prior.get("direct") or [])
+    rm = {"home": 0.9 ** len([p for p in home.players if p["id"] in reds]), "away": 0.9 ** len([p for p in away.players if p["id"] in reds])}
     for i in range(n):
         minute = (0 if half == 1 else 45) + int((i + 0.5) * 3)
         ma = {s: _mods(teams[s], st, s, minute, hs if s == "home" else as_, as_ if s == "home" else hs) for s in ("home", "away")}
-        mid = {s: lr[s]["mid"] * (E["home_adv"] if s == "home" else 1.0) for s in ("home", "away")}
+        mid = {s: lr[s]["mid"] * rm[s] * (E["home_adv"] if s == "home" else 1.0) for s in ("home", "away")}
         p_home = mid["home"] / (mid["home"] + mid["away"])
         att_s = "home" if rng.random() < p_home else "away"
         def_s = "away" if att_s == "home" else "home"
-        a_val = lr[att_s]["att"] * ma[att_s][0] * (E["home_adv"] if att_s == "home" else 1.0)
-        d_val = lr[def_s]["de"] * ma[def_s][1] * (E["home_adv"] if def_s == "home" else 1.0)
+        a_val = lr[att_s]["att"] * rm[att_s] * ma[att_s][0] * (E["home_adv"] if att_s == "home" else 1.0)
+        d_val = lr[def_s]["de"] * rm[def_s] * ma[def_s][1] * (E["home_adv"] if def_s == "home" else 1.0)
         pc = min(0.95, 2 * E["c0"] * a_val ** E["k"] / (a_val ** E["k"] + d_val ** E["k"]))
         outcome, scorer = "none", None
         if rng.random() < pc:
@@ -120,11 +125,43 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
                 else: as_ += 1
             else:
                 outcome = "save" if rng.random() < 0.6 else "miss"
-            shooters = [p for p in teams[att_s].players if p["position"] in ("ATT", "MID")]
+            shooters = [p for p in teams[att_s].players if p["position"] in ("ATT", "MID") and p["id"] not in reds] or [p for p in teams[att_s].players if p["position"] in ("ATT", "MID")]
             w = [p["abilities"]["shooting"] + (3 if "long_shots" in p["traits"] else 0) + (4 if p["position"] == "ATT" else 0) for p in shooters]
             scorer = rng.choices(shooters, weights=w)[0]
-        assist = None
-        if outcome == "goal":                                   # ayri RNG: sonucu etkilemez
+        assist = None; pen = False; dev = []
+        if ref is not None:
+            dr = random.Random(seed * 977 + half * 31 + i); ks = ref["strict"]
+            alive = lambda s: [p for p in teams[s].players if p["id"] not in reds]
+            pn = lambda p: {"id": p["id"], "name": p["name"]}
+            def book(p, s, direct_red_p, yellow_p):
+                if direct_red_p:
+                    reds.append(p["id"]); direct.append(p["id"]); rm[s] *= 0.9; dev.append({"type": "red", "side": s, "player": pn(p)})
+                elif yellow_p:
+                    yel[p["id"]] = yel.get(p["id"], 0) + 1
+                    if yel[p["id"]] >= 2: reds.append(p["id"]); rm[s] *= 0.9; dev.append({"type": "second_yellow", "side": s, "player": pn(p)})
+                    else: dev.append({"type": "yellow", "side": s, "player": pn(p)})
+            if outcome == "none" and dr.random() < 0.010 * ks:           # penalti: savunma ceza sahasinda faul yapti
+                dpool = [p for p in alive(def_s) if p["position"] != "GK"]; tpool = [p for p in alive(att_s) if p["position"] != "GK"]
+                if dpool and tpool:
+                    f = dr.choices(dpool, weights=[1.5 if p["position"] == "DEF" else 0.8 for p in dpool])[0]
+                    tk = max(tpool, key=lambda p: p["abilities"]["shooting"] + p["abilities"].get("composure", 10) + dr.random())
+                    dev.append({"type": "penalty", "side": att_s, "player": pn(f)})
+                    r0 = dr.random(); book(f, def_s, r0 < 0.05 * ks, r0 < (0.05 + 0.35) * ks)
+                    conv = max(0.55, min(0.9, 0.72 + 0.012 * (tk["abilities"]["shooting"] + tk["abilities"].get("composure", 10) - 20)))
+                    if dr.random() < conv:
+                        outcome = "goal"
+                        if att_s == "home": hs += 1
+                        else: as_ += 1
+                    else: outcome = "save" if dr.random() < 0.7 else "miss"
+                    scorer = tk; pen = True
+            if dr.random() < 0.30 * ks:                                   # faul ve kart
+                fs = def_s if dr.random() < 0.8 else att_s
+                pool = [p for p in alive(fs) if p["position"] != "GK"]
+                if pool:
+                    f = dr.choices(pool, weights=[(1.6 if p["position"] in ("DEF", "MID") else 0.8) * (1.4 - 0.04 * p["personality"].get("football_mentality", 10)) for p in pool])[0]
+                    dev.append({"type": "foul", "side": fs, "player": pn(f)})
+                    r1 = dr.random(); book(f, fs, r1 < 0.025 * ks, r1 < (0.025 + 0.28) * ks)
+        if outcome == "goal" and not pen:                       # ayri RNG: sonucu etkilemez
             ar = random.Random(seed * 131 + half * 17 + i)
             if ar.random() < 0.8:
                 cands = [p for p in teams[att_s].players if p["id"] != scorer["id"] and p["position"] != "GK"]
@@ -142,12 +179,12 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
         for j, f in enumerate(() if light else (0.0, 0.5, 1.0)):    # light: izlenmeyecek mac, 2D kareleri uretme (sonuc ayni)
             bx = bx0 + (bx1 - bx0) * f; by = by0 + (by1 - by0) * f
             keyframes.append({"t": round(i * dur + f * dur, 1), "ball": [round(bx, 1), round(by, 1)],
-                              "home": slot_positions(home.formation, home.players, half == 1, bx, by, 0.28 if att_s == "home" else 0.12),
-                              "away": slot_positions(away.formation, away.players, half != 1, bx, by, 0.28 if att_s == "away" else 0.12)})
+                              "home": slot_positions(home.formation, [p for p in home.players if p["id"] not in reds] if reds else home.players, half == 1, bx, by, 0.28 if att_s == "home" else 0.12),
+                              "away": slot_positions(away.formation, [p for p in away.players if p["id"] not in reds] if reds else away.players, half != 1, bx, by, 0.28 if att_s == "away" else 0.12)})
         phases.append({"i": i, "minute": minute, "possession": att_s, "outcome": outcome,
                        "player": {"id": scorer["id"], "name": scorer["name"]} if scorer else None, "assist": assist,
-                       "score": [hs, as_], "keyframes": keyframes})
-    return {"half": half, "seed": seed, "duration_s": E["half_seconds"], "pitch": [PITCH_W, PITCH_H],
+                       "score": [hs, as_], "keyframes": keyframes, **({"disc": dev, "penalty": pen} if ref is not None else {})})
+    return {**({"referee": ref, "discipline": {"yellows": yel, "reds": reds, "direct": direct}} if ref is not None else {}),"half": half, "seed": seed, "duration_s": E["half_seconds"], "pitch": [PITCH_W, PITCH_H],
             "home": {"id": home.club_id, "name": home.name, "formation": home.formation, "players": _roster(home)},
             "away": {"id": away.club_id, "name": away.name, "formation": away.formation, "players": _roster(away)},
             "phases": phases, "score_after": [hs, as_]}

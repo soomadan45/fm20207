@@ -1,5 +1,5 @@
 {
-  "appId": "com.example.fm2027",
+  "appId": "com.fm2027.manager",
   "appName": "FM 2027",
   "webDir": "www",
   "server": { "androidScheme": "https" },

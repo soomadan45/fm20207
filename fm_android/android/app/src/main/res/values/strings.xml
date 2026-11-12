@@ -2,6 +2,6 @@
 <resources>
     <string name="app_name">FM 2027</string>
     <string name="title_activity_main">FM 2027</string>
-    <string name="package_name">com.example.fm2027</string>
-    <string name="custom_url_scheme">com.example.fm2027</string>
+    <string name="package_name">com.fm2027.manager</string>
+    <string name="custom_url_scheme">com.fm2027.manager</string>
 </resources>

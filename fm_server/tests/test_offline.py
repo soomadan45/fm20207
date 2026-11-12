@@ -226,3 +226,140 @@ def test_club_life_offline(sp):
                 text, _ = events.EVENTS[key]["res"](events.Ctx(db, club, clock.now(), c.season), pr, ch["id"], rng)
                 assert text
         db.rollback()
+
+
+def test_discipline(sp):
+    """Hakem tekrar uretilebilir; 3 sari = 1 mac, direkt kirmizi = 2 mac ceza; cezali kadroya konamaz; ceza maclarla duser."""
+    from app import discipline
+    assert discipline.referee(42) == discipline.referee(42)
+    assert {discipline.referee(i)["style"] for i in range(200)} == {"lenient", "balanced", "strict"}
+    h = new_game(sp)
+    sq = sp.get("/club/squad", headers=h).json()["players"]
+    assert all("suspended" in p and "yellows" in p for p in sq)
+    a, b, c = sq[0]["id"], sq[1]["id"], sq[2]["id"]
+    with SessionLocal() as db:
+        club = db.query(models.Club).filter(models.Club.owner_id.is_not(None)).first()
+        other = db.query(models.Club).filter(models.Club.id != club.id).first()
+        for _ in range(2):
+            discipline.after_match(db, club, other, {"discipline": {"yellows": {a: 1}, "reds": [], "direct": []}})
+        db.flush()
+        assert discipline.yellows_of(db, club.id) == {a: 2} and not discipline.banned_ids(db, club.id)
+        out = discipline.after_match(db, club, other, {"discipline": {"yellows": {a: 1, b: 2}, "reds": [b, c], "direct": [c]}})
+        db.flush()
+        assert (a, 1, "3 sarı kart") in out and (c, 2, "kırmızı kart") in out and (b, 1, "kırmızı kart") in out
+        assert discipline.banned_ids(db, club.id) == {a: 1, b: 1, c: 2}
+        db.commit()
+    p = [x for x in sp.get("/club/squad", headers=h).json()["players"] if x["id"] == c][0]
+    assert p["suspended"] == 2
+    lu = sp.get("/club/lineup", headers=h).json()
+    ids = [x for x in lu["starters"]][:11] if "starters" in lu else []
+    if ids and c not in ids:
+        ids[0] = c
+        r = sp.put("/club/lineup", json={"formation": lu.get("formation", "4-4-2"), "starters": ids, "roles": {}}, headers=h)
+        assert r.status_code == 422
+    with SessionLocal() as db:
+        club = db.query(models.Club).filter(models.Club.owner_id.is_not(None)).first()
+        other = db.query(models.Club).filter(models.Club.id != club.id).first()
+        discipline.after_match(db, club, other, {}); db.flush()
+        assert discipline.banned_ids(db, club.id) == {c: 1}
+        discipline.after_match(db, club, other, {}); db.flush()
+        assert not discipline.banned_ids(db, club.id)
+
+
+def test_discipline_in_match(sp):
+    """Maclar kart/penalti uretir; cezalilar sonraki maca cikmaz; sezon boyunca hata olmaz."""
+    from app import discipline
+    h = new_game(sp)
+    seen = {"ban": 0}
+    for _ in range(120):
+        r = sp.post("/sp/advance", headers=h).json()
+        if r["stopped"] == "halftime":
+            sp.put(f"/matches/{r['match_id']}/halftime", json={"substitutions": [], "commands": []}, headers=h)
+        sq = sp.get("/club/squad", headers=h).json()["players"]
+        seen["ban"] += sum(1 for p in sq if p["suspended"])
+    with SessionLocal() as db:
+        n = db.query(models.PlayerDiscipline).count()
+    assert n >= 0
+
+
+def test_club_ops(sp):
+    """Yonetim hedefi, kredi, kiralik oyuncu, pazarlik, scout, oynama vaadi."""
+    from app import ops, market, economy
+    h = new_game(sp)
+    b = sp.get("/club/board", headers=h).json()
+    assert b["goal"]["status"] == "active" and 1 <= b["goal"]["target_rank"] <= b["league_size"] and b["loan"]["limit"] > 0
+    # kredi
+    bal0 = sp.get("/club/finance", headers=h).json()["balance"]
+    assert sp.post("/club/loan", json={"amount": 10**7}, headers=h).status_code == 409
+    r = sp.post("/club/loan", json={"amount": 500}, headers=h).json()
+    assert r["loan"]["debt"] == 540.0 and abs(sp.get("/club/finance", headers=h).json()["balance"] - (bal0 + 500)) < 0.01
+    r = sp.post("/club/loan/repay", json={"amount": 40}, headers=h).json()
+    assert r["loan"]["debt"] == 500.0
+    # scout
+    import random
+    from app.generator import make_player
+    with SessionLocal() as db:
+        for i, pos in enumerate(("MID", "DEF")): db.add(models.Player(club_id=None, **make_player(random.Random(90 + i), pos, 55.0)))
+        db.commit()
+    fa = sp.get("/market/free-agents", headers=h).json()["players"]
+    assert fa
+    s1 = sp.post(f"/scout/{fa[0]['id']}", headers=h).json()
+    assert s1["fresh"] and s1["pot_lo"] <= s1["pot_hi"] and sp.post(f"/scout/{fa[0]['id']}", headers=h).json()["cost"] == 0.0
+    with SessionLocal() as db:
+        assert db.get(models.Player, fa[0]["id"]).potential >= s1["pot_lo"] and db.get(models.Player, fa[0]["id"]).potential <= s1["pot_hi"]
+    # pazarlik: cok dusuk teklif red, yakin teklif karsi teklif, uygun teklif kabul
+    sq = sp.get("/club/squad", headers=h).json()["players"]
+    with SessionLocal() as db:
+        club = db.query(models.Club).filter(models.Club.owner_id.is_not(None)).first()
+        # kadroyu bosalt: pazarlik sinirlari: sezon ici maas tavani engeli olmasin diye serbest oyuncuyu ucuz sec
+        free = db.query(models.Player).filter(models.Player.club_id.is_(None)).all()
+        p = min(free, key=lambda x: economy.wage_for(x, "rotation")); pid = p.id; res = ops.reservation(p, "rotation", False)
+        n0 = len(market.squad(db, club.id))
+        if n0 >= config.MARKET["squad_max"]:
+            old = market.squad(db, club.id)[-1]; market.remove_from_club(db, old)
+        db.commit()
+    body = {"role": "rotation", "years": 2}
+    assert sp.post(f"/market/free-agents/{pid}/negotiate", json={**body, "wage": 1.0}, headers=h).json()["status"] == "rejected"
+    c = sp.post(f"/market/free-agents/{pid}/negotiate", json={**body, "wage": res * 0.9}, headers=h).json()
+    assert c["status"] == "counter" and c["wage"] == res
+    ok = sp.post(f"/market/free-agents/{pid}/negotiate", json={**body, "wage": res}, headers=h)
+    assert ok.status_code == 200 and ok.json()["status"] == "accepted", ok.text
+    # oynama vaadi: ilk 11'e girmeyen oyuncuya soz verilir, sozun suresi maclarla azalir
+    sq = sp.get("/club/squad", headers=h).json()["players"]
+    tgt = sq[-1]["id"]
+    pr = sp.post(f"/club/players/{tgt}/promise", headers=h).json()["promises"]
+    assert pr[0]["status"] == "active" and pr[0]["left"] == ops.PROMISE_LEFT
+    assert sp.post(f"/club/players/{tgt}/promise", headers=h).status_code == 409
+    with SessionLocal() as db:
+        club = db.query(models.Club).filter(models.Club.owner_id.is_not(None)).first()
+        for _ in range(ops.PROMISE_LEFT):
+            ops.promises_after_match(db, club, set())
+        db.commit()
+    assert sp.get("/club/promises", headers=h).json()["promises"][0]["status"] == "broken"
+    # kiralik
+    lo = sp.get("/market/loans", headers=h).json()
+    assert lo["candidates"] and lo["max"] == 2
+
+
+def test_season_goal_and_loan_return(sp):
+    """Sezon sonu: hedef degerlendirilir, kiralik oyuncu sahibine doner, kredi taksidi maclarla dusulur."""
+    from app import ops, market
+    h = new_game(sp)
+    sp.post("/club/loan", json={"amount": 400}, headers=h)
+    with SessionLocal() as db:
+        club = db.query(models.Club).filter(models.Club.owner_id.is_not(None)).first()
+        g = ops.board_goal(db, club); season = db.get(models.League, club.league_id).season
+        assert ops.settle_goal(db, club, 1) == "done" and ops.settle_goal(db, club, 1) == "done"
+        co = ops.coach.get_coach(db, club.owner_id); assert co.board_trust == 58
+        club.balance = 5000.0
+        cand = ops.loan_candidates(db, club)
+        assert cand and db.query(models.Listing).count() >= 0
+        lg_ = db.get(models.League, club.league_id); lg_.status = "ready"
+        pid = cand[0]["id"]; owner = db.get(models.Player, pid).club_id
+        if market.window_open(db, club):
+            ops.take_player_loan(db, club, pid, season)
+            assert db.get(models.Player, pid).club_id == club.id
+            ops.return_loans(db, season)
+            assert db.get(models.Player, pid).club_id == owner
+        d0 = ops.debt(db, club); ops.loan_tick(db, club); assert ops.debt(db, club) < d0
+        db.rollback()

@@ -8,7 +8,7 @@ import os as _os
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from . import club_life, offline, clock, ratelimit, accounts, config, models, security, league, runner, scheduler, push, market, economy, development, continental, tactics, coach, infra, events
+from . import ops, club_life, discipline, offline, clock, ratelimit, accounts, config, models, security, league, runner, scheduler, push, market, economy, development, continental, tactics, coach, infra, events
 from . import engine as game_engine
 from .db import Base, engine, get_db, SessionLocal
 
@@ -214,7 +214,8 @@ def get_club(user: models.User = Depends(current_user), db: Session = Depends(ge
 def squad(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     c = my_club(user, db)
     ps = db.scalars(select(models.Player).where(models.Player.club_id == c.id).order_by(models.Player.id)).all()
-    return {"count": len(ps), "players": [player_out(p) for p in ps]}
+    bans, yl = discipline.banned_ids(db, c.id), discipline.yellows_of(db, c.id)
+    return {"count": len(ps), "players": [{**player_out(p), "suspended": bans.get(p.id, 0), "yellows": yl.get(p.id, 0)} for p in ps]}
 
 
 def _club_strength(db: Session, club_id: int) -> dict:
@@ -298,6 +299,8 @@ def put_lineup(body: LineupIn, user: models.User = Depends(current_user), db: Se
             raise HTTPException(422, "player_not_in_club")
         if by_id[pid].injured_matches > 0:
             raise HTTPException(422, "player_injured")
+        if pid in discipline.banned_ids(db, c.id):
+            raise HTTPException(422, "player_suspended")
         chosen.append(by_id[pid])
     cnt = Counter(p.position for p in chosen)
     d, m, a = FORMATIONS[body.formation]
@@ -979,3 +982,80 @@ def coach_decline(rid: int, user: models.User = Depends(current_user), db: Sessi
 
 
 offline.mount(app, current_user, get_db, my_club)
+
+
+# ---------- kulup operasyonlari: yonetim hedefi, kredi, kiralik, pazarlik, scout, vaat ----------
+def _ops_err(fn):
+    try: return fn()
+    except ops.OpsError as e: raise HTTPException(409, e.code)
+
+
+def _board_view(db, c):
+    g = ops.board_goal(db, c); co = coach.get_coach(db, c.owner_id); rank, n = ops.strength_rank(db, c)
+    return {"goal": {"target_rank": g.target_rank, "status": g.status, "reward": g.reward, "season": g.season}, "strength_rank": rank, "league_size": n, "trust": co.board_trust,
+            "loan": {"debt": ops.debt(db, c), "limit": ops.loan_limit(db, c), "taken": round(sum(l.principal for l in ops.loans(db, c)), 1), "per_match": round(sum(l.per_match for l in ops.loans(db, c)), 1),
+                     "rate": ops.LOAN_RATE, "matches": ops.LOAN_MATCHES}, "balance": round(c.balance, 1)}
+
+
+@app.get("/club/board")
+def club_board(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); out = _board_view(db, c); db.commit(); return out
+
+
+class AmountIn(BaseModel):
+    amount: float = Field(gt=0)
+
+
+@app.post("/club/loan")
+def club_loan(body: AmountIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); _ops_err(lambda: ops.take_loan(db, c, body.amount)); db.commit(); return _board_view(db, c)
+
+
+@app.post("/club/loan/repay")
+def club_loan_repay(body: AmountIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); _ops_err(lambda: ops.repay_loan(db, c, body.amount)); db.commit(); return _board_view(db, c)
+
+
+@app.get("/market/loans")
+def market_loans(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); sc = ops.scouted(db, c)
+    cand = ops.loan_candidates(db, c)
+    for x in cand: x["scout"] = sc.get(x["id"])
+    mine = [{"id": r.player_id, "name": db.get(models.Player, r.player_id).name, "fee": r.fee} for r in ops.active_loans_in(db, c)]
+    return {"window_open": market.window_open(db, c), "candidates": cand, "mine": mine, "max": ops.LOAN_MAX_IN}
+
+
+@app.post("/market/loans/{pid}/take")
+def market_loan_take(pid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); season = db.get(models.League, c.league_id).season
+    fee = _ops_err(lambda: ops.take_player_loan(db, c, pid, season)); db.commit(); return {"fee": fee}
+
+
+class NegoIn(BaseModel):
+    role: str = "core"
+    years: int = Field(default=2, ge=1, le=3)
+    wage: float = Field(gt=0)
+    promise: bool = False
+
+
+@app.post("/market/free-agents/{pid}/negotiate")
+def fa_negotiate(pid: int, body: NegoIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); season = db.get(models.League, c.league_id).season
+    r = _ops_err(lambda: ops.negotiate(db, c, pid, body.role, body.years, body.wage, body.promise, season)); db.commit(); return r
+
+
+@app.post("/scout/{pid}")
+def scout_player(pid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); season = db.get(models.League, c.league_id).season
+    r = _ops_err(lambda: ops.scout(db, c, pid, season)); db.commit(); return r
+
+
+@app.get("/club/promises")
+def club_promises(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); return {"promises": ops.promises(db, c), "max": ops.PROMISE_MAX, "target": ops.PROMISE_TARGET, "span": ops.PROMISE_LEFT}
+
+
+@app.post("/club/players/{pid}/promise")
+def club_promise(pid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); _ops_err(lambda: ops.give_promise(db, c, pid)); db.commit()
+    return {"promises": ops.promises(db, c)}
