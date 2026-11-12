@@ -1,0 +1,20 @@
+<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gizlilik Politikası / Privacy Policy - FM 2027 Online</title>
+<style>body{font:16px/1.55 system-ui,sans-serif;max-width:720px;margin:24px auto;padding:0 16px;color:#1b1b1b}h2{margin-top:1.6em}</style></head><body>
+<h1>Gizlilik Politikası</h1><p><i>Taslak — yayından önce işletmeci bilgileri doldurulmalı ve hukuki gözden geçirme yapılmalıdır. Son güncelleme: 2026-11.</i></p>
+<h2>1. Veri sorumlusu</h2><p>FM 2027 Online'ın işletmecisi (geliştirici). İletişim: <span id="c1">destek@example.com</span></p>
+<h2>2. Topladığımız veriler</h2><ul>
+<li><b>E-posta adresi</b> ve <b>şifre</b> (yalnızca tek yönlü özet/hash olarak saklanır): hesap oluşturma ve giriş.</li>
+<li><b>Oyun verisi</b>: kulüp adı, kadro, maçlar, teknik direktör kariyeri, tercihler (dil, saat dilimi, bildirim tercihleri).</li>
+<li><b>Bildirim cihaz kodu (FCM token)</b>: maç ve transfer bildirimlerini göndermek için.</li>
+<li>Sunucu günlükleri (IP adresi, zaman, hata): güvenlik ve hata ayıklama; kısa süre saklanır.</li></ul>
+<p>Reklam, konum, rehber, kişisel dosya toplanmaz; üçüncü taraflarla satış/paylaşım yapılmaz.</p>
+<h2>3. Kullanım amacı</h2><p>Oyunu sunmak, hesabı doğrulamak, bildirim göndermek, kötüye kullanımı önlemek. Bildirim altyapısı için Google Firebase Cloud Messaging kullanılır.</p>
+<h2>4. Saklama ve silme</h2><p>Hesabını uygulama içinden (Ayarlar → Hesabı sil) veya <a href="/delete-account">/delete-account</a> sayfasından silebilirsin. Silinince e-posta, şifre özeti, cihaz kodları, bildirimler ve teknik direktör kariyeri kalıcı silinir. Kulüp ve geçmiş maç kayıtları, kimlik bilgisi içermeden oyun bütünlüğü için kalır (kulüp yapay zekâya devredilir). Yedeklerdeki kopyalar en geç 30 gün içinde döner/silinir.</p>
+<h2>5. Güvenlik</h2><p>İletişim HTTPS ile şifrelenir; şifreler tuzlanmış hash ile saklanır.</p>
+<h2>6. Haklar</h2><p>Erişim, düzeltme, silme ve itiraz haklarını yukarıdaki e-posta ile kullanabilirsin (KVKK / GDPR).</p>
+<h2>7. Çocuklar</h2><p>Uygulama 13 yaş altına yönelik değildir.</p>
+<hr><h1>Privacy Policy</h1>
+<p>We collect your email and password (stored only as a salted hash), game data (club, squad, matches, coach career, preferences), and a push-notification token (FCM) to deliver match/transfer notifications, plus short-lived server logs (IP, time, errors) for security. No ads, location, contacts or sale of data. You can delete your account in the app (Settings → Delete account) or at <a href="/delete-account">/delete-account</a>: email, password hash, device tokens, notifications and coach career are permanently deleted; the club and past match records remain without any identity link (the club is handed to AI). Backups roll off within 30 days. Contact for access/correction/deletion: <span id="c2">destek@example.com</span>. Not directed at children under 13.</p>
+<script>fetch('/privacy-meta').then(r=>r.json()).then(j=>{c1.textContent=c2.textContent=j.contact}).catch(()=>{})</script>
+</body></html>

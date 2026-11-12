@@ -1,0 +1,24 @@
+<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hesap silme / Delete account - FM 2027 Online</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#1b1b1b}
+input,button{font:inherit;padding:10px;margin:6px 0;width:100%;box-sizing:border-box}button{background:#b3261e;color:#fff;border:0;border-radius:8px}
+.m{padding:10px;border-radius:8px;margin-top:10px}.ok{background:#e3f4e3}.er{background:#fbe3e1}</style></head><body>
+<h1>Hesabını sil / Delete your account</h1>
+<p><b>TR:</b> FM 2027 Online hesabını ve kişisel verilerini (e-posta, şifre özeti, bildirim cihaz kodları, teknik direktör kariyeri ve günlüğü) kalıcı olarak silebilirsin. Kulübün silinmez; yapay zekâ yönetimine devredilir ve sahip bilgisi kalmaz. İşlem geri alınamaz.</p>
+<p><b>EN:</b> Permanently delete your FM 2027 Online account and personal data (email, password hash, push tokens, coach career and log). Your club is not deleted; it is handed to AI management with no owner link. This cannot be undone.</p>
+<form id="f"><input id="e" type="email" placeholder="E-posta / Email" required>
+<input id="p" type="password" placeholder="Şifre / Password" required>
+<button>Hesabı kalıcı olarak sil / Delete permanently</button></form><div id="m"></div>
+<p>Giriş yapamıyorsan / Can't sign in: <a id="c"></a></p>
+<script>
+const m=document.getElementById('m');
+fetch('/privacy-meta').then(r=>r.json()).then(j=>{const a=document.getElementById('c');a.textContent=j.contact;a.href='mailto:'+j.contact}).catch(()=>{});
+f.onsubmit=async ev=>{ev.preventDefault();m.className='';m.textContent='';
+ try{let r=await fetch('/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e.value,password:p.value})});
+ if(!r.ok){throw new Error(r.status==429?'Çok fazla deneme / Too many attempts':'E-posta veya şifre hatalı / Wrong email or password')}
+ let t=(await r.json()).token;
+ r=await fetch('/me',{method:'DELETE',headers:{'Content-Type':'application/json','Authorization':'Bearer '+t},body:JSON.stringify({password:p.value})});
+ if(!r.ok)throw new Error('Silinemedi / Failed');
+ m.className='m ok';m.textContent='Hesabın silindi. / Your account has been deleted.';f.style.display='none';
+ }catch(x){m.className='m er';m.textContent=x.message}};
+</script></body></html>

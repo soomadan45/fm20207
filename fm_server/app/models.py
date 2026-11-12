@@ -1,0 +1,373 @@
+"""Veri modeli (belge bolum 14.2)."""
+from datetime import datetime
+from sqlalchemy import (ForeignKey, String, Integer, Float, Boolean, DateTime, JSON, UniqueConstraint)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from .db import Base
+from . import clock
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    language: Mapped[str] = mapped_column(String(8), default="tr")
+    timezone: Mapped[str] = mapped_column(String(64), default="Europe/Istanbul")
+    notif_prefs: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+
+
+class Region(Base):
+    __tablename__ = "regions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(8), unique=True)
+    name: Mapped[str] = mapped_column(String(64))
+    language: Mapped[str] = mapped_column(String(8))
+    timezone: Mapped[str] = mapped_column(String(64))
+    window_season: Mapped[int] = mapped_column(Integer, default=0)   # transfer penceresi hangi sezon icin acildi (idempotans)
+
+
+class League(Base):
+    __tablename__ = "leagues"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    region_id: Mapped[int] = mapped_column(ForeignKey("regions.id"), index=True)
+    level: Mapped[int] = mapped_column(Integer)          # 1 = en ust
+    number: Mapped[int] = mapped_column(Integer)          # seviye icinde sira
+    season: Mapped[int] = mapped_column(Integer, default=1)
+    name: Mapped[str] = mapped_column(String(64))
+    season_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="running")   # running | playoffs | ready
+
+
+class Listing(Base):
+    """Transfer ilani (acik artirma). Sadece ara haftada (lig status=ready) acilir/kapanir."""
+    __tablename__ = "listings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    player_id: Mapped[int] = mapped_column(ForeignKey("players.id"), index=True)
+    seller_club_id: Mapped[int | None] = mapped_column(ForeignKey("clubs.id"), nullable=True)
+    region_id: Mapped[int] = mapped_column(ForeignKey("regions.id"), index=True)
+    season: Mapped[int] = mapped_column(Integer)
+    min_price: Mapped[float] = mapped_column(Float)
+    closes_at: Mapped[datetime] = mapped_column(DateTime)
+    status: Mapped[str] = mapped_column(String(10), default="open")    # open | sold | sold_ai | unsold | cancelled
+    final_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    buyer_club_id: Mapped[int | None] = mapped_column(ForeignKey("clubs.id"), nullable=True)
+
+
+class Bid(Base):
+    __tablename__ = "bids"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    listing_id: Mapped[int] = mapped_column(ForeignKey("listings.id"), index=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"))
+    amount: Mapped[float] = mapped_column(Float)
+    role: Mapped[str] = mapped_column(String(10), default="core")       # core | rotation (sozlesmede onerilen rol)
+    years: Mapped[int] = mapped_column(Integer, default=2)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+    __table_args__ = (UniqueConstraint("listing_id", "club_id"),)
+
+
+class Club(Base):
+    __tablename__ = "clubs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    league_id: Mapped[int] = mapped_column(ForeignKey("leagues.id"), index=True)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, unique=True)
+    name: Mapped[str] = mapped_column(String(64))
+    founded_new: Mapped[bool] = mapped_column(Boolean, default=False)
+    relegation_protected: Mapped[bool] = mapped_column(Boolean, default=False)   # ilk sezon korumasi
+    formation: Mapped[str] = mapped_column(String(8), default="4-4-2")
+    base_power: Mapped[float] = mapped_column(Float, default=60.0)
+    balance: Mapped[float] = mapped_column(Float, default=0.0)        # kasa (borc yok; negatifse mali kriz)
+    familiarity: Mapped[float] = mapped_column(Float, default=40.0)   # taktik asinaligi 0-100
+    tactic_key: Mapped[str | None] = mapped_column(String(24), nullable=True)   # "diziliş|stil"
+    country: Mapped[str | None] = mapped_column(String(24), nullable=True)   # dis ulke takimi
+    academy_level: Mapped[int] = mapped_column(Integer, default=1)
+    training_focus: Mapped[str] = mapped_column(String(10), default="balanced")   # balanced | technical | physical | mental
+    players = relationship("Player", back_populates="club", cascade="all, delete-orphan")
+
+
+class Player(Base):
+    __tablename__ = "players"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    club_id: Mapped[int | None] = mapped_column(ForeignKey("clubs.id"), index=True, nullable=True)   # None = serbest oyuncu
+    name: Mapped[str] = mapped_column(String(64))
+    age: Mapped[int] = mapped_column(Integer)
+    position: Mapped[str] = mapped_column(String(4))     # GK DEF MID ATT
+    abilities: Mapped[dict] = mapped_column(JSON)        # 18 yetenek, 1-20
+    personality: Mapped[dict] = mapped_column(JSON)      # 5 kisilik, 1-20
+    potential: Mapped[int] = mapped_column(Integer)      # gizli tavan (istemciye gonderilmez)
+    traits: Mapped[list] = mapped_column(JSON, default=list)
+    form: Mapped[float] = mapped_column(Float, default=0.0)
+    condition: Mapped[float] = mapped_column(Float, default=100.0)
+    injured_matches: Mapped[int] = mapped_column(Integer, default=0)
+    wage: Mapped[float] = mapped_column(Float, default=0.0)            # sezonluk maas
+    contract_until: Mapped[int] = mapped_column(Integer, default=0)    # bu sezonun sonunda biter (dahil)
+    role: Mapped[str] = mapped_column(String(10), default="core")      # core | rotation (sozlesmede kabul edilen rol)
+    joined_season: Mapped[int] = mapped_column(Integer, default=1)
+    listed: Mapped[bool] = mapped_column(Boolean, default=False)       # satilik (zorunlu satis dahil)
+    origin: Mapped[str] = mapped_column(String(10), default="founding")   # founding | academy | bought
+    minutes: Mapped[int] = mapped_column(Integer, default=0)           # bu sezon oynanan dakika
+    club = relationship("Club", back_populates="players")
+
+
+class PairBond(Base):
+    __tablename__ = "pair_bonds"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), index=True)
+    player_a: Mapped[int] = mapped_column(ForeignKey("players.id"))
+    player_b: Mapped[int] = mapped_column(ForeignKey("players.id"))
+    value: Mapped[float] = mapped_column(Float)
+    __table_args__ = (UniqueConstraint("player_a", "player_b"),)
+
+
+class Lineup(Base):
+    __tablename__ = "lineups"
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), primary_key=True)
+    formation: Mapped[str] = mapped_column(String(8), default="4-4-2")
+    starters: Mapped[list] = mapped_column(JSON, default=list)   # 11 oyuncu id
+    roles: Mapped[dict] = mapped_column(JSON, default=dict)      # {oyuncu_id: rol}
+    commands: Mapped[list] = mapped_column(JSON, default=list)   # en fazla 5 on komut
+    style: Mapped[str] = mapped_column(String(12), default="possession")   # pressing | possession | counter | defensive
+    instructions: Mapped[dict] = mapped_column(JSON, default=dict)          # {oyuncu_id: balanced|attack|defend|press}
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+
+
+class Competition(Base):
+    __tablename__ = "competitions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    region_id: Mapped[int] = mapped_column(ForeignKey("regions.id"), index=True)
+    season: Mapped[int] = mapped_column(Integer)
+    tier: Mapped[str] = mapped_column(String(4))                       # KSL | KL
+    stage: Mapped[str] = mapped_column(String(8), default="group")     # group | r16 | qf | sf | final | done
+    season_start: Mapped[datetime] = mapped_column(DateTime)
+    champion_id: Mapped[int | None] = mapped_column(ForeignKey("clubs.id"), nullable=True)
+
+
+class CompEntry(Base):
+    __tablename__ = "comp_entries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    comp_id: Mapped[int] = mapped_column(ForeignKey("competitions.id"), index=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), index=True)
+    group_no: Mapped[int] = mapped_column(Integer, default=0)
+    played: Mapped[int] = mapped_column(Integer, default=0)
+    won: Mapped[int] = mapped_column(Integer, default=0)
+    drawn: Mapped[int] = mapped_column(Integer, default=0)
+    lost: Mapped[int] = mapped_column(Integer, default=0)
+    goals_for: Mapped[int] = mapped_column(Integer, default=0)
+    goals_against: Mapped[int] = mapped_column(Integer, default=0)
+    points: Mapped[int] = mapped_column(Integer, default=0)
+    reached: Mapped[str] = mapped_column(String(8), default="group")   # ulasilan en yuksek asama
+    out: Mapped[bool] = mapped_column(Boolean, default=False)
+    income: Mapped[float] = mapped_column(Float, default=0.0)          # bu turnuvadan kazanilan toplam (tavan icin)
+    __table_args__ = (UniqueConstraint("comp_id", "club_id"),)
+
+
+class Match(Base):
+    __tablename__ = "matches"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    league_id: Mapped[int] = mapped_column(ForeignKey("leagues.id"), index=True)
+    season: Mapped[int] = mapped_column(Integer, default=1)
+    round: Mapped[int] = mapped_column(Integer)
+    home_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"))
+    away_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"))
+    kickoff_utc: Mapped[datetime] = mapped_column(DateTime)
+    status: Mapped[str] = mapped_column(String(12), default="scheduled")   # scheduled|locked|halftime|finished
+    kind: Mapped[str] = mapped_column(String(12), default="league")        # league | playoff | cont
+    comp_id: Mapped[int | None] = mapped_column(ForeignKey("competitions.id"), nullable=True, index=True)
+    stage: Mapped[str | None] = mapped_column(String(8), nullable=True)   # group | r16 | qf | sf | final
+    leg: Mapped[int] = mapped_column(Integer, default=1)
+    seed: Mapped[int] = mapped_column(Integer, default=0)
+    home_goals: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    away_goals: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    state: Mapped[dict] = mapped_column(JSON, default=dict)       # kadro goruntusu (devre arasi icin)
+    halftime: Mapped[dict] = mapped_column(JSON, default=dict)    # {"home": {...}, "away": {...}} devre arasi girdileri
+
+
+class Standing(Base):
+    __tablename__ = "standings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    league_id: Mapped[int] = mapped_column(ForeignKey("leagues.id"), index=True)
+    season: Mapped[int] = mapped_column(Integer, default=1)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"))
+    played: Mapped[int] = mapped_column(Integer, default=0)
+    won: Mapped[int] = mapped_column(Integer, default=0)
+    drawn: Mapped[int] = mapped_column(Integer, default=0)
+    lost: Mapped[int] = mapped_column(Integer, default=0)
+    goals_for: Mapped[int] = mapped_column(Integer, default=0)
+    goals_against: Mapped[int] = mapped_column(Integer, default=0)
+    points: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class DeviceToken(Base):
+    __tablename__ = "device_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    token: Mapped[str] = mapped_column(String(512), unique=True)
+    platform: Mapped[str] = mapped_column(String(16), default="android")
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+    sent: Mapped[bool] = mapped_column(Boolean, default=False)   # FCM/APNs gonderimi sonraki is paketinde
+
+
+class Youth(Base):
+    """Akademi genci (ilk kadroda sayilmaz; maas yok). 17-19 yasta terfi ettirilir, 20'de serbest kalir."""
+    __tablename__ = "youth"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), index=True)
+    name: Mapped[str] = mapped_column(String(64))
+    age: Mapped[int] = mapped_column(Integer, default=16)
+    position: Mapped[str] = mapped_column(String(4))
+    abilities: Mapped[dict] = mapped_column(JSON)
+    personality: Mapped[dict] = mapped_column(JSON)
+    potential: Mapped[int] = mapped_column(Integer)
+    traits: Mapped[list] = mapped_column(JSON, default=list)
+    info: Mapped[int] = mapped_column(Integer, default=40)             # bilgi puani 0-100 (potansiyel araligini daraltir)
+
+
+class Coach(Base):
+    """Teknik direktor (kullanici) kariyeri: hesaba bagli, kulup degisse de kalir (belge bolum 13)."""
+    __tablename__ = "coaches"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    td_points: Mapped[int] = mapped_column(Integer, default=0)
+    license: Mapped[str] = mapped_column(String(4), default="")          # "" | C | B | A | PRO
+    license_dates: Mapped[dict] = mapped_column(JSON, default=dict)
+    attr_points: Mapped[dict] = mapped_column(JSON, default=dict)        # ozellik -> biriken puan
+    philosophy: Mapped[str] = mapped_column(String(12), default="balanced")
+    tutorial_done: Mapped[bool] = mapped_column(Boolean, default=False)
+    goals_done: Mapped[int] = mapped_column(Integer, default=0)
+    seasons_full: Mapped[int] = mapped_column(Integer, default=0)
+    board_trust: Mapped[int] = mapped_column(Integer, default=50)
+    req_count: Mapped[int] = mapped_column(Integer, default=0)           # bu sezon uretilen talep
+    free_declines: Mapped[int] = mapped_column(Integer, default=1)       # bu sezon cezasiz ret hakki
+    since_req: Mapped[int] = mapped_column(Integer, default=0)           # son talepten beri oynanan mac
+
+
+class CoachGoal(Base):
+    __tablename__ = "coach_goals"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    season: Mapped[int] = mapped_column(Integer)
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    target: Mapped[int] = mapped_column(Integer)
+    points: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(8), default="active")     # active | done | failed
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class BoardRequest(Base):
+    __tablename__ = "board_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    season: Mapped[int] = mapped_column(Integer)
+    matches_left: Mapped[int] = mapped_column(Integer)
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    points: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(8), default="active")     # active | done | failed | declined
+
+
+class CoachLog(Base):
+    __tablename__ = "coach_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    source: Mapped[str] = mapped_column(String(16))                      # tutorial | goal | request | move
+    points: Mapped[int] = mapped_column(Integer)
+    note: Mapped[str] = mapped_column(String(120), default="")
+    match_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+
+
+class GameState(Base):
+    """Tek kisilik (cevrimdisi) mod: sanal saat ve oyun bilgileri."""
+    __tablename__ = "game_state"
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class PlayerSeason(Base):
+    """Oyuncunun sezon/kulup bazli istatistigi (yalniz insan kuluplerinin maclarinda tutulur)."""
+    __tablename__ = "player_seasons"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    player_id: Mapped[int] = mapped_column(Integer, index=True)
+    season: Mapped[int] = mapped_column(Integer)
+    club_id: Mapped[int] = mapped_column(Integer)
+    club_name: Mapped[str] = mapped_column(String(64))
+    apps: Mapped[int] = mapped_column(Integer, default=0)
+    goals: Mapped[int] = mapped_column(Integer, default=0)
+    assists: Mapped[int] = mapped_column(Integer, default=0)
+    __table_args__ = (UniqueConstraint("player_id", "season", "club_id"),)
+
+
+class ClubInfra(Base):
+    """Kulup tesisleri (seviye 1-5). Akademi seviyesi Club.academy_level'da kalir."""
+    __tablename__ = "club_infra"
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), primary_key=True)
+    training: Mapped[int] = mapped_column(Integer, default=1)
+    medical: Mapped[int] = mapped_column(Integer, default=1)
+    stadium: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class Staff(Base):
+    """Kurmay: kulup basina rol basina bir kisi. kalite 1-20."""
+    __tablename__ = "staff"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), index=True)
+    role: Mapped[str] = mapped_column(String(12))
+    name: Mapped[str] = mapped_column(String(64))
+    quality: Mapped[int] = mapped_column(Integer)
+    wage: Mapped[float] = mapped_column(Float)
+    __table_args__ = (UniqueConstraint("club_id", "role"),)
+
+
+class ClubEvent(Base):
+    """Dinamik olay (karar karti). status: pending | resolved | expired. Gecmis = cozulen/suresi dolan satirlar."""
+    __tablename__ = "club_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), index=True)
+    key: Mapped[str] = mapped_column(String(24))
+    status: Mapped[str] = mapped_column(String(10), default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    season: Mapped[int] = mapped_column(Integer, default=1)
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    choice: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    result: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class ClubMeta(Base):
+    """Kulube bagli ek degiskenler (belge bolum 11/14): taraftar metrikleri, bilet fiyati, kaptan. Satir yoksa varsayilan 50/50/50."""
+    __tablename__ = "club_meta"
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), primary_key=True)
+    captain_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ticket: Mapped[str] = mapped_column(String(8), default="normal")      # low | normal | high
+    fan_sat: Mapped[float] = mapped_column(Float, default=50.0)           # memnuniyet 0-100 (hizli degisir)
+    fan_loyalty: Mapped[float] = mapped_column(Float, default=50.0)       # sadakat 0-100 (yavas degisir)
+    fan_interest: Mapped[float] = mapped_column(Float, default=50.0)      # ilgi 0-100
+
+
+class ChatMessage(Base):
+    """Lig sohbeti (yalniz cevrim ici mod)."""
+    __tablename__ = "chat_messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    league_id: Mapped[int] = mapped_column(ForeignKey("leagues.id"), index=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    club_name: Mapped[str] = mapped_column(String(64))
+    text: Mapped[str] = mapped_column(String(200))
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+
+
+class ChatReport(Base):
+    __tablename__ = "chat_reports"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    message_id: Mapped[int] = mapped_column(ForeignKey("chat_messages.id"), index=True)
+    reporter_id: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+    __table_args__ = (UniqueConstraint("message_id", "reporter_id"),)
