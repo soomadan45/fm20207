@@ -213,3 +213,12 @@ def test_trade_offers(client):
     tid = r2.json()["id"]
     assert client.post(f"/trades/{tid}/decline", headers=h2).status_code == 200
     assert client.get("/trades", headers=h1).json()["offers"][0]["status"] == "declined"
+
+
+def test_dressing_network(client):
+    h = auth(client, "dr@b.com"); club(client, h, "Bir FK")
+    n = client.get("/club/network", headers=h).json()
+    assert len(n["nodes"]) >= 16 and n["tips"] and n["thresholds"]["group"] == 55
+    ids = {x["id"] for x in n["nodes"]}
+    assert all(e["a"] in ids and e["b"] in ids and e["v"] >= 35 for e in n["edges"])
+    assert all(len(g) >= 2 for g in n["groups"])

@@ -8,7 +8,7 @@ import os as _os
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from . import ops, club_life, discipline, offline, clock, ratelimit, accounts, config, models, security, league, runner, scheduler, push, market, economy, development, continental, tactics, coach, infra, events, trade
+from . import ops, club_life, discipline, offline, clock, ratelimit, accounts, config, models, security, league, runner, scheduler, push, market, economy, development, continental, tactics, coach, infra, events, trade, dressing
 from . import engine as game_engine
 from .db import Base, engine, get_db, SessionLocal
 
@@ -790,6 +790,11 @@ def chat_report(mid: int, user: models.User = Depends(current_user), db: Session
         db.add(models.ChatReport(message_id=mid, reporter_id=user.id, created_at=clock.now())); db.flush()
         if (db.scalar(select(func.count()).select_from(models.ChatReport).where(models.ChatReport.message_id == mid)) or 0) >= 3: m.hidden = True
     db.commit(); return {"ok": True}
+
+
+@app.get("/club/network")
+def club_network(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    return dressing.network(db, my_club(user, db))
 
 
 # ---- ozel mesaj (yalniz cevrim ici, ayni lig) ----
