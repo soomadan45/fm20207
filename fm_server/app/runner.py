@@ -2,7 +2,7 @@
 import json, os, random
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from . import config, models, economy, continental, cup, tactics, coach, infra, club_life, discipline, ops
+from . import config, models, economy, continental, cup, tactics, coach, infra, club_life, discipline, ops, events, clock
 from .engine import TeamSetup, play_half, player_rating
 
 FORM_COUNTS = {"4-4-2": (4, 4, 2), "4-3-3": (4, 3, 3), "3-5-2": (3, 5, 2), "4-5-1": (4, 5, 1)}
@@ -230,6 +230,8 @@ def _after_match(db, match, home, away, hx, ax):
                 economy.settle_match(db, match, club, club.id == match.home_id, lvl, pts, st[club.id].played if club.id in st else 1)
                 mine_h = club.id == match.home_id
                 ops.loan_tick(db, club); ops.promises_after_match(db, club, played)
+                _opp = away if mine_h else home
+                events.press_after_match(db, club, match.home_goals if mine_h else match.away_goals, match.away_goals if mine_h else match.home_goals, _opp.name, clock.now(), match.season)
                 club_life.after_match(db, club, match.home_goals if mine_h else match.away_goals, match.away_goals if mine_h else match.home_goals, mine_h, match.away_id if mine_h else match.home_id)
     for side, club, xi_ in (("home", home, hx), ("away", away, ax)):
         if club.owner_id is not None:

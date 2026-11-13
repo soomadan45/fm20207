@@ -8,7 +8,7 @@ import os as _os
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from . import ops, club_life, discipline, offline, clock, ratelimit, accounts, config, models, security, league, runner, scheduler, push, market, economy, development, continental, tactics, coach, infra, events
+from . import ops, club_life, discipline, offline, clock, ratelimit, accounts, config, models, security, league, runner, scheduler, push, market, economy, development, continental, tactics, coach, infra, events, trade
 from . import engine as game_engine
 from .db import Base, engine, get_db, SessionLocal
 
@@ -792,6 +792,142 @@ def chat_report(mid: int, user: models.User = Depends(current_user), db: Session
     db.commit(); return {"ok": True}
 
 
+# ---- ozel mesaj (yalniz cevrim ici, ayni lig) ----
+def _dm_peer(db, me, club_id):
+    c = db.get(models.Club, club_id)
+    if not c or c.owner_id is None or c.owner_id == me.owner_id or c.league_id != me.league_id: raise HTTPException(404, "no_peer")
+    return c
+
+
+def _dm_blocked(db, a, b):   # a, b: user id
+    return db.scalar(select(models.DmBlock.id).where(((models.DmBlock.blocker == a) & (models.DmBlock.blocked == b)) | ((models.DmBlock.blocker == b) & (models.DmBlock.blocked == a)))) is not None
+
+
+@app.get("/dm/contacts")
+def dm_contacts(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); me = my_club(user, db)
+    cs = db.scalars(select(models.Club).where(models.Club.league_id == me.league_id, models.Club.owner_id.is_not(None), models.Club.owner_id != user.id)).all()
+    return {"contacts": [{"club_id": c.id, "club": c.name} for c in cs]}
+
+
+@app.get("/dm")
+def dm_inbox(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); me = my_club(user, db)
+    rows = db.scalars(select(models.DirectMessage).where(models.DirectMessage.hidden == False, (models.DirectMessage.from_user == user.id) | (models.DirectMessage.to_user == user.id))  # noqa: E712
+                      .order_by(models.DirectMessage.id.desc()).limit(300)).all()
+    conv = {}
+    for m in rows:
+        other = m.to_user if m.from_user == user.id else m.from_user
+        e = conv.setdefault(other, {"last": m, "unread": 0})
+        if m.to_user == user.id and not m.read: e["unread"] += 1
+    out = []
+    for uid, e in conv.items():
+        c = db.scalar(select(models.Club).where(models.Club.owner_id == uid))
+        if not c: continue
+        out.append({"club_id": c.id, "club": c.name, "text": e["last"].text, "mine": e["last"].from_user == user.id, "at": e["last"].created_at.isoformat(), "unread": e["unread"]})
+    return {"conversations": out, "unread": sum(x["unread"] for x in out)}
+
+
+@app.get("/dm/{club_id}")
+def dm_thread(club_id: int, after: int = 0, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); me = my_club(user, db); peer = _dm_peer(db, me, club_id)
+    rows = db.scalars(select(models.DirectMessage).where(models.DirectMessage.hidden == False, models.DirectMessage.id > after,  # noqa: E712
+                      ((models.DirectMessage.from_user == user.id) & (models.DirectMessage.to_user == peer.owner_id)) | ((models.DirectMessage.from_user == peer.owner_id) & (models.DirectMessage.to_user == user.id)))
+                      .order_by(models.DirectMessage.id.desc()).limit(60)).all()
+    for m in rows:
+        if m.to_user == user.id: m.read = True
+    db.commit()
+    return {"club": peer.name, "blocked": _dm_blocked(db, user.id, peer.owner_id), "messages": [{"id": m.id, "text": m.text, "mine": m.from_user == user.id, "at": m.created_at.isoformat()} for m in reversed(rows)]}
+
+
+class DmIn(BaseModel):
+    text: str = Field(min_length=1, max_length=300)
+
+
+@app.post("/dm/{club_id}", status_code=201)
+def dm_send(club_id: int, body: DmIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); me = my_club(user, db); peer = _dm_peer(db, me, club_id)
+    text = " ".join(body.text.split())
+    if not text: raise HTTPException(422, "empty")
+    low = text.lower()
+    if "http" in low or "www." in low or ".com" in low: raise HTTPException(422, "no_links")
+    if _dm_blocked(db, user.id, peer.owner_id): raise HTTPException(403, "blocked")
+    last = db.scalar(select(func.max(models.DirectMessage.created_at)).where(models.DirectMessage.from_user == user.id))
+    if last and (clock.now() - last).total_seconds() < 2: raise HTTPException(429, "slow_down")
+    m = models.DirectMessage(from_user=user.id, to_user=peer.owner_id, text=text, created_at=clock.now()); db.add(m); db.flush()
+    from . import scheduler
+    scheduler.notify(db, peer.id, "dm", {"club": me.name, "club_id": me.id})
+    db.commit(); return {"id": m.id}
+
+
+class BlockIn(BaseModel):
+    on: bool = True
+
+
+@app.post("/dm/{club_id}/block")
+def dm_block(club_id: int, body: BlockIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); me = my_club(user, db); peer = _dm_peer(db, me, club_id)
+    row = db.scalar(select(models.DmBlock).where(models.DmBlock.blocker == user.id, models.DmBlock.blocked == peer.owner_id))
+    if body.on and not row: db.add(models.DmBlock(blocker=user.id, blocked=peer.owner_id))
+    if not body.on and row: db.delete(row)
+    db.commit(); return {"blocked": body.on}
+
+
+@app.post("/dm/message/{mid}/report", status_code=201)
+def dm_report(mid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); m = db.get(models.DirectMessage, mid)
+    if not m or m.to_user != user.id: raise HTTPException(404, "no_message")
+    m.hidden = True
+    if not db.scalar(select(models.DmBlock.id).where(models.DmBlock.blocker == user.id, models.DmBlock.blocked == m.from_user)): db.add(models.DmBlock(blocker=user.id, blocked=m.from_user))
+    db.commit(); return {"ok": True}
+
+
+# ---- takas teklifi (yalniz cevrim ici, ayni lig) ----
+def _trade_err(fn):
+    try: return fn()
+    except trade.TradeError as e: raise HTTPException(409, e.code)
+
+
+class TradeIn(BaseModel):
+    want_id: int
+    give_id: int | None = None
+    cash: float = Field(default=0, ge=0, le=10**7)
+
+
+@app.get("/trades")
+def trades_list(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); c = my_club(user, db); v = trade.view(db, c); db.commit(); return {"offers": v, "window_open": market.window_open(db, c)}
+
+
+@app.get("/trades/club/{club_id}/players")
+def trades_peer_players(club_id: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); me = my_club(user, db); peer = _dm_peer(db, me, club_id)
+    return {"club": peer.name, "players": [{"id": p.id, "name": p.name, "position": p.position, "age": p.age, "value": round(economy.market_value(p.position, p.abilities, p.age, p.potential), 0)} for p in market.squad(db, peer.id)]}
+
+
+@app.post("/trades/club/{club_id}", status_code=201)
+def trades_offer(club_id: int, body: TradeIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); me = my_club(user, db); peer = _dm_peer(db, me, club_id); season = db.get(models.League, me.league_id).season
+    t = _trade_err(lambda: trade.offer(db, me, peer, body.give_id, body.want_id, body.cash, season)); db.commit(); return {"id": t.id}
+
+
+@app.post("/trades/{tid}/accept")
+def trades_accept(tid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); me = my_club(user, db); season = db.get(models.League, me.league_id).season
+    _trade_err(lambda: trade.respond(db, me, tid, True, season)); db.commit(); return {"ok": True}
+
+
+@app.post("/trades/{tid}/decline")
+def trades_decline(tid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); me = my_club(user, db); season = db.get(models.League, me.league_id).season
+    _trade_err(lambda: trade.respond(db, me, tid, False, season)); db.commit(); return {"ok": True}
+
+
+@app.post("/trades/{tid}/cancel")
+def trades_cancel(tid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); me = my_club(user, db); _trade_err(lambda: trade.cancel(db, me, tid)); db.commit(); return {"ok": True}
+
+
 # ---- liderlik tablosu (yalniz cevrim ici; lig seviyesi normalize edilir) ----
 @app.get("/leaderboard")
 def leaderboard(kind: str = "success", user: models.User = Depends(current_user), db: Session = Depends(get_db)):
@@ -1042,6 +1178,12 @@ class NegoIn(BaseModel):
 def fa_negotiate(pid: int, body: NegoIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     c = my_club(user, db); season = db.get(models.League, c.league_id).season
     r = _ops_err(lambda: ops.negotiate(db, c, pid, body.role, body.years, body.wage, body.promise, season)); db.commit(); return r
+
+
+@app.get("/market/free-agents/{pid}/negotiation")
+def fa_negotiation(pid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); season = db.get(models.League, c.league_id).season
+    return {**ops.nego_state(db, c, pid, season), "max": ops.NEGO_ROUNDS}
 
 
 @app.post("/scout/{pid}")

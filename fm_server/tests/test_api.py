@@ -148,3 +148,68 @@ def test_club_life_chat_and_leaderboard(client):
     assert r["available"] and {x["club"] for x in r["rows"]} == {"Bir FK", "Iki FK"} and any(x["mine"] for x in r["rows"])
     assert client.get("/leaderboard?kind=zzz", headers=h1).status_code == 422
     for k in ("winrate", "cash", "fans"): assert client.get(f"/leaderboard?kind={k}", headers=h1).status_code == 200
+
+
+def test_direct_messages(client):
+    import time
+    h1, h2 = auth(client, "dm1@b.com"), auth(client, "dm2@d.com")
+    a_, b_ = club(client, h1, "Bir FK"), club(client, h2, "Iki FK")
+    assert client.get("/dm/contacts", headers=h1).json()["contacts"] == [] or a_["league_id"] == b_["league_id"]   # farkli lig: kisi listesi bos
+    from app.db import SessionLocal
+    from app import models
+    with SessionLocal() as db:   # ayni lige tasi
+        db.get(models.Club, b_["club_id"]).league_id = a_["league_id"]; db.commit()
+    cid2 = client.get("/dm/contacts", headers=h1).json()["contacts"][0]["club_id"]
+    cid1 = client.get("/dm/contacts", headers=h2).json()["contacts"][0]["club_id"]
+    assert client.post(f"/dm/{cid2}", json={"text": "bak http://x.com"}, headers=h1).status_code == 422
+    assert client.post(f"/dm/{cid2}", json={"text": "Merhaba, takas düşünür müsün?"}, headers=h1).status_code == 201
+    inbox = client.get("/dm", headers=h2).json()
+    assert inbox["unread"] == 1 and inbox["conversations"][0]["club"] == "Bir FK"
+    th = client.get(f"/dm/{cid1}", headers=h2).json()
+    assert th["messages"][-1]["text"].startswith("Merhaba") and not th["messages"][-1]["mine"]
+    assert client.get("/dm", headers=h2).json()["unread"] == 0
+    # kendine / var olmayan
+    assert client.post("/dm/999999", json={"text": "x"}, headers=h1).status_code == 404
+    # sikayet -> gizle + engelle
+    mid = th["messages"][-1]["id"]
+    assert client.post(f"/dm/message/{mid}/report", headers=h2).status_code == 201
+    time.sleep(2.1)
+    assert client.post(f"/dm/{cid2}", json={"text": "tekrar"}, headers=h1).status_code == 403
+    assert client.get(f"/dm/{cid1}", headers=h2).json()["blocked"] is True
+    assert client.post(f"/dm/{cid1}/block", json={"on": False}, headers=h2).json()["blocked"] is False
+    time.sleep(2.1)
+    assert client.post(f"/dm/{cid2}", json={"text": "tekrar"}, headers=h1).status_code == 201
+
+
+def test_trade_offers(client):
+    from app.db import SessionLocal
+    from app import models, market
+    h1, h2 = auth(client, "t1@b.com"), auth(client, "t2@d.com")
+    a_, b_ = club(client, h1, "Bir FK"), club(client, h2, "Iki FK")
+    with SessionLocal() as db:
+        db.get(models.Club, b_["club_id"]).league_id = a_["league_id"]
+        lg = db.get(models.League, a_["league_id"]); lg.status = "ready"; db.commit()
+    c1, c2 = a_["club_id"], b_["club_id"]
+    mine = client.get("/club/squad", headers=h1).json()["players"]
+    theirs = client.get(f"/trades/club/{c2}/players", headers=h1).json()["players"]
+    give = [p for p in mine if p["position"] == "MID"][0]["id"]; want = [p for p in theirs if p["position"] == "MID"][0]["id"]
+    assert client.post(f"/trades/club/{c2}", json={"want_id": give}, headers=h1).status_code == 409          # kendi oyuncusu istenemez
+    r = client.post(f"/trades/club/{c2}", json={"want_id": want, "give_id": give, "cash": 10}, headers=h1)
+    assert r.status_code == 201, r.text
+    assert client.post(f"/trades/club/{c2}", json={"want_id": want}, headers=h1).json()["detail"] == "already_offered"
+    inc = client.get("/trades", headers=h2).json()["offers"][0]
+    assert inc["incoming"] and inc["club"] == "Bir FK" and inc["cash"] == 10 and inc["want"]["id"] == want
+    assert client.post(f"/trades/{inc['id']}/accept", headers=h1).status_code in (404, 409)                  # teklif sahibi kabul edemez
+    b1 = client.get("/club/finance", headers=h1).json()["balance"]
+    assert client.post(f"/trades/{inc['id']}/accept", headers=h2).status_code == 200
+    with SessionLocal() as db:
+        assert db.get(models.Player, want).club_id == c1 and db.get(models.Player, give).club_id == c2
+    assert abs(client.get("/club/finance", headers=h1).json()["balance"] - (b1 - 10)) < 0.01
+    assert client.post(f"/trades/{inc['id']}/accept", headers=h2).status_code == 409                          # kapali teklif
+    # red + iptal
+    mine = client.get("/club/squad", headers=h1).json()["players"]
+    r2 = client.post(f"/trades/club/{c2}", json={"want_id": give}, headers=h1)       # give artik onlarin degil: kendi eski oyuncusu -> istenebilir
+    assert r2.status_code == 201
+    tid = r2.json()["id"]
+    assert client.post(f"/trades/{tid}/decline", headers=h2).status_code == 200
+    assert client.get("/trades", headers=h1).json()["offers"][0]["status"] == "declined"

@@ -319,9 +319,10 @@ def test_club_ops(sp):
             old = market.squad(db, club.id)[-1]; market.remove_from_club(db, old)
         db.commit()
     body = {"role": "rotation", "years": 2}
-    assert sp.post(f"/market/free-agents/{pid}/negotiate", json={**body, "wage": 1.0}, headers=h).json()["status"] == "rejected"
+    r1 = sp.post(f"/market/free-agents/{pid}/negotiate", json={**body, "wage": 1.0}, headers=h).json()
+    assert r1["status"] == "rejected" and r1["wage"] > res and r1["left"] == 2
     c = sp.post(f"/market/free-agents/{pid}/negotiate", json={**body, "wage": res * 0.9}, headers=h).json()
-    assert c["status"] == "counter" and c["wage"] == res
+    assert c["status"] == "counter" and c["wage"] >= res and c["wage"] < r1["wage"] and c["rounds"] == 2
     ok = sp.post(f"/market/free-agents/{pid}/negotiate", json={**body, "wage": res}, headers=h)
     assert ok.status_code == 200 and ok.json()["status"] == "accepted", ok.text
     # oynama vaadi: ilk 11'e girmeyen oyuncuya soz verilir, sozun suresi maclarla azalir
@@ -363,3 +364,38 @@ def test_season_goal_and_loan_return(sp):
             assert db.get(models.Player, pid).club_id == owner
         d0 = ops.debt(db, club); ops.loan_tick(db, club); assert ops.debt(db, club) < d0
         db.rollback()
+
+
+def test_negotiation_walkaway(sp):
+    """Iki hakaret (alt sinirin %85'i alti) pazarligi bitirir; sezon boyunca kapali kalir, durum sorgulanabilir."""
+    import random
+    from app.generator import make_player
+    h = new_game(sp)
+    with SessionLocal() as db:
+        db.add(models.Player(club_id=None, **make_player(random.Random(77), "MID", 55.0))); db.commit()
+    pid = sp.get("/market/free-agents", headers=h).json()["players"][0]["id"]
+    body = {"role": "rotation", "years": 2, "wage": 1.0}
+    assert sp.post(f"/market/free-agents/{pid}/negotiate", json=body, headers=h).json()["status"] == "rejected"
+    assert sp.get(f"/market/free-agents/{pid}/negotiation", headers=h).json()["left"] == 2
+    assert sp.post(f"/market/free-agents/{pid}/negotiate", json=body, headers=h).json()["status"] == "walked"
+    r = sp.post(f"/market/free-agents/{pid}/negotiate", json=body, headers=h)
+    assert r.status_code == 409 and r.json()["detail"] == "negotiation_closed"
+
+
+def test_press_conference(sp):
+    """Lig macindan sonra basin karti: sonuca gore tur, tek bekleyen kart, yanit etkisi."""
+    from datetime import datetime
+    from app import events
+    h = new_game(sp)
+    with SessionLocal() as db:
+        club = db.query(models.Club).filter(models.Club.owner_id.is_not(None)).first()
+        lg = db.get(models.League, club.league_id)
+        e = events.press_after_match(db, club, 3, 1, "Rakip", datetime(2026, 11, 1), lg.season)
+        assert e.key == "press_win" and e.params["gf"] == 3
+        assert events.press_after_match(db, club, 0, 2, "Rakip", datetime(2026, 11, 2), lg.season) is None
+        db.commit(); eid = e.id
+    pend = sp.get("/club/events", headers=h).json()
+    ev = [x for x in pend["pending"] if x["id"] == eid][0]
+    assert ev["category"] == "Basın toplantısı" and "3-1" in ev["body"] and len(ev["choices"]) == 3
+    r = sp.post(f"/club/events/{eid}/choose", json={"choice": "fans"}, headers=h)
+    assert r.status_code == 200, r.text

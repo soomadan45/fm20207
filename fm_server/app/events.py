@@ -341,10 +341,64 @@ def _ticket_res(c, pr, ch, rng):
     m.fan_sat = club_life.clamp(m.fan_sat - 2); return "Fiyat yüksek tutuldu; tepki sürüyor (memnuniyet -2).", None
 
 
+def _trust(c, d):
+    co = c.db.get(models.Coach, c.club.owner_id)
+    if co: co.board_trust = max(0, min(100, co.board_trust + d))
+
+
+def _press_win_res(c, pr, ch, rng):
+    m = c.meta
+    if ch == "praise":
+        for p in c.players: _form(p, 0.3)
+        m.fan_sat = club_life.clamp(m.fan_sat + 1)
+        return "Takımı öne çıkardın: moral +0.3, taraftar memnuniyeti +1.", None
+    if ch == "fans":
+        m.fan_sat = club_life.clamp(m.fan_sat + 3); m.fan_loyalty = club_life.clamp(m.fan_loyalty + 1)
+        return "Zaferi tribüne armağan ettin: memnuniyet +3, bağlılık +1.", None
+    mt = sum(p.personality.get("football_mentality", 10) for p in c.players) / max(1, len(c.players))
+    _trust(c, 1)
+    if mt >= 11:
+        for p in c.players: _form(p, 0.2)
+    return "Mütevazı kaldın: yönetim güveni +1" + (", oyuncular yere basıyor (moral +0.2)." if mt >= 11 else "."), None
+
+
+def _press_loss_res(c, pr, ch, rng):
+    m = c.meta
+    if ch == "own":
+        _trust(c, 1); m.fan_sat = club_life.clamp(m.fan_sat + 1)
+        return "Sorumluluğu üstlendin: yönetim güveni +1, taraftar memnuniyeti +1.", None
+    if ch == "ref":
+        for p in c.players: _form(p, 0.3)
+        _trust(c, -2); m.fan_sat = club_life.clamp(m.fan_sat - 1)
+        return "Hakemi suçladın: oyuncular arkanda (moral +0.3) ama yönetim güveni -2, taraftar -1.", None
+    for p in c.players: _form(p, -0.5)
+    m.fan_sat = club_life.clamp(m.fan_sat + 1)
+    return "Oyuncuları eleştirdin: moral -0.5, taraftar +1.", None
+
+
+def _press_draw_res(c, pr, ch, rng):
+    if ch == "positive":
+        for p in c.players: _form(p, 0.1)
+        return "Olumlu konuştun: moral +0.1.", None
+    mt = sum(p.personality.get("football_mentality", 10) for p in c.players) / max(1, len(c.players))
+    d = 0.4 if mt >= 11 else -0.4
+    for p in c.players: _form(p, d)
+    return ("Daha fazlasını istedin, takım motive oldu: moral +0.4." if d > 0 else "Daha fazlasını istemen baskı yarattı: moral -0.4."), None
+
+
 def C(i, label, hint): return {"id": i, "label": label, "hint": hint}
 
 
 EVENTS = {
+    "press_win": dict(cat="Basın toplantısı", cd=0, check=None, res=_press_win_res, default="humble", title="Basın toplantısı: galibiyet",
+        body="{opp} karşısında {gf}-{ga} kazandın. Gazeteciler yorum bekliyor.", choices=[C("praise", "Takımı öv", "Moral artar, taraftar biraz memnun olur"),
+        C("fans", "Taraftara teşekkür et", "Memnuniyet ve bağlılık artar"), C("humble", "Mütevazı kal", "Yönetim güveni artar; mentalite yüksekse moral de")]),
+    "press_loss": dict(cat="Basın toplantısı", cd=0, check=None, res=_press_loss_res, default="own", title="Basın toplantısı: mağlubiyet",
+        body="{opp} karşısında {gf}-{ga} kaybettin. Gazeteciler sert sorular soruyor.", choices=[C("own", "Sorumluluğu üstlen", "Yönetim güveni ve taraftar artar"),
+        C("ref", "Hakemi suçla", "Oyuncular memnun olur; yönetim ve taraftar tepki gösterir"), C("players", "Oyuncuları eleştir", "Moral düşer, taraftar bunu sever")]),
+    "press_draw": dict(cat="Basın toplantısı", cd=0, check=None, res=_press_draw_res, default="positive", title="Basın toplantısı: beraberlik",
+        body="{opp} ile {gf}-{ga} berabere kaldın. Gazeteciler beklentini soruyor.", choices=[C("positive", "Olumlu yaklaş", "Küçük moral artışı"),
+        C("demand", "Daha fazlasını iste", "Mentalitesi yüksek takım motive olur, düşük takım baskı hisseder")]),
     "star_unhappy": dict(cat="Soyunma odası", cd=40, check=_star_check, res=_star_res, default="performance", title="Yıldız oyuncu mutsuz",
         body="{name} ilk 11 dışında kaldı; menajeri açıklama istiyor.", choices=[C("guarantee", "İlk 11 garantisi ver", "Oyuncu çok mutlu olur; aynı mevkideki oyuncuların morali düşer"),
         C("performance", "Performans şartı koy", "Profesyonel oyuncu kabul eder; aksi hâlde morali düşer"), C("raise", "Maaş zammı öner", "Kasaya maliyeti artar (+%15 maaş); moral yükselir")]),
@@ -452,3 +506,15 @@ def process(db: Session, now) -> int:
         from . import scheduler
         scheduler.notify(db, club.id, "event", {"event_id": ev.id, "title": EVENTS[key]["title"]})
     return created
+
+
+def press_after_match(db: Session, club: models.Club, gf: int, ga: int, opp_name: str, now, season: int):
+    """Lig macindan sonra basin toplantisi karti: sonuca gore, bekleyen basin karti yoksa. Normal olay sinirlarina takilmaz; 3 gun icinde yanitlanmazsa varsayilan secilir."""
+    pend = db.scalars(select(models.ClubEvent).where(models.ClubEvent.club_id == club.id, models.ClubEvent.status == "pending", models.ClubEvent.key.like("press_%"))).first()
+    if pend: return None
+    key = "press_win" if gf > ga else "press_loss" if gf < ga else "press_draw"
+    ev = models.ClubEvent(club_id=club.id, key=key, status="pending", created_at=now, expires_at=now + timedelta(days=3), season=season, params={"gf": gf, "ga": ga, "opp": opp_name, "_n": 1, "_f": 1})
+    db.add(ev); db.flush()
+    from . import scheduler
+    scheduler.notify(db, club.id, "event", {"event_id": ev.id, "title": EVENTS[key]["title"]})
+    return ev

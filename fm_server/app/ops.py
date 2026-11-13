@@ -207,19 +207,49 @@ def reservation(p: models.Player, role: str, promise: bool) -> float:
     return round(economy.wage_for(p, role) * f, 1)
 
 
+NEGO_ROUNDS = 3
+NEGO_INSULTS = 2
+
+
+def _nego(db, club, pid: int, season: int) -> models.Negotiation:
+    n = db.scalar(select(models.Negotiation).where(models.Negotiation.club_id == club.id, models.Negotiation.player_id == pid, models.Negotiation.season == season))
+    if not n:
+        n = models.Negotiation(club_id=club.id, player_id=pid, season=season); db.add(n); db.flush()
+    return n
+
+
+def nego_state(db, club, pid: int, season: int) -> dict:
+    n = db.scalar(select(models.Negotiation).where(models.Negotiation.club_id == club.id, models.Negotiation.player_id == pid, models.Negotiation.season == season))
+    if not n: return {"rounds": 0, "left": NEGO_ROUNDS, "status": "open", "ask": None}
+    return {"rounds": n.rounds, "left": NEGO_ROUNDS - n.rounds, "status": n.status, "ask": n.last_ask}
+
+
 def negotiate(db, club, pid: int, role: str, years: int, offer: float, promise: bool, season: int) -> dict:
+    """Cok turlu pazarlik: en fazla 3 tur. Gizli alt sinirin (reservation) altindaki teklif tur harcar;
+    %85'in altindaki teklif hakaret sayilir, 2 hakaret ya da 3. turdaki ret oyuncuyu bu sezon pazarliktan cekilir.
+    Kabul edilmeyen turlarda oyuncu kendi istegini (ask) soyler, tur arttikca asagi iner."""
     p = db.get(models.Player, pid)
     if not p or p.club_id is not None: raise OpsError("not_free_agent")
     if role not in ("core", "rotation") or not (1 <= years <= 3): raise OpsError("bad_contract")
+    n = _nego(db, club, pid, season)
+    if n.status == "walked": raise OpsError("negotiation_closed")
     res = reservation(p, role, promise)
+    n.rounds += 1
     if offer >= res:
         if promise and role == "core": _check_promise_room(db, club)
         wage = round(offer, 1)
         _sign(db, club, p, role, years, wage, season)
         if promise and role == "core": add_promise(db, club, p)
-        return {"status": "accepted", "wage": wage}
-    if offer >= res * 0.85: return {"status": "counter", "wage": res}
-    return {"status": "rejected", "wage": res}
+        n.status = "signed"; n.last_ask = wage
+        return {"status": "accepted", "wage": wage, "rounds": n.rounds, "left": 0}
+    insult = offer < res * 0.85
+    if insult: n.insults += 1
+    ask = round(res * (1 + 0.25 * 0.5 ** n.rounds), 1)
+    n.last_ask = ask
+    if n.insults >= NEGO_INSULTS or n.rounds >= NEGO_ROUNDS:
+        n.status = "walked"
+        return {"status": "walked", "wage": None, "rounds": n.rounds, "left": 0}
+    return {"status": "rejected" if insult else "counter", "wage": ask, "rounds": n.rounds, "left": NEGO_ROUNDS - n.rounds}
 
 
 def _sign(db, club, p, role, years, wage, season):

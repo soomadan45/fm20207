@@ -442,3 +442,51 @@ class ScoutReport(Base):
     pot_lo: Mapped[int] = mapped_column(Integer)
     pot_hi: Mapped[int] = mapped_column(Integer)
     __table_args__ = (UniqueConstraint("club_id", "player_id"),)
+
+
+class Negotiation(Base):
+    """Serbest oyuncu pazarligi: sezon basina oyuncu basina tur sayaci."""
+    __tablename__ = "negotiations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), index=True)
+    player_id: Mapped[int] = mapped_column(Integer, index=True)
+    season: Mapped[int] = mapped_column(Integer)
+    rounds: Mapped[int] = mapped_column(Integer, default=0)
+    insults: Mapped[int] = mapped_column(Integer, default=0)
+    last_ask: Mapped[float] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(8), default="open")     # open | signed | walked
+    __table_args__ = (UniqueConstraint("club_id", "player_id", "season"),)
+
+
+class DirectMessage(Base):
+    """Oyuncular arasi ozel mesaj (yalniz cevrim ici, ayni lig)."""
+    __tablename__ = "direct_messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    from_user: Mapped[int] = mapped_column(Integer, index=True)
+    to_user: Mapped[int] = mapped_column(Integer, index=True)
+    text: Mapped[str] = mapped_column(String(300))
+    read: Mapped[bool] = mapped_column(Boolean, default=False)
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+
+
+class DmBlock(Base):
+    __tablename__ = "dm_blocks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    blocker: Mapped[int] = mapped_column(Integer, index=True)
+    blocked: Mapped[int] = mapped_column(Integer)
+    __table_args__ = (UniqueConstraint("blocker", "blocked"),)
+
+
+class TradeOffer(Base):
+    """Iki insan kulup arasi takas teklifi: teklifi veren `give_id` oyuncusunu (opsiyonel) ve `cash` verir, `want_id` oyuncusunu ister."""
+    __tablename__ = "trade_offers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    from_club: Mapped[int] = mapped_column(Integer, index=True)
+    to_club: Mapped[int] = mapped_column(Integer, index=True)
+    give_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    want_id: Mapped[int] = mapped_column(Integer)
+    cash: Mapped[float] = mapped_column(Float, default=0.0)
+    season: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(10), default="pending")   # pending | accepted | declined | cancelled | expired
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
