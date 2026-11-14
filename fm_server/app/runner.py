@@ -153,11 +153,28 @@ def run_half2(db: Session, match: models.Match) -> dict:
     match.home_goals, match.away_goals = ev["score_after"]
     match.state = {**match.state, "final_starters": {"home": hx, "away": ax}}
     _record_stats(db, match, home, away, hx, ax, match.state.get("g1", []) + _goal_list(ev))
+    _record_ratings(db, match, home, away, ev)
     match.status = "finished"
     discipline.after_match(db, home, away, ev)
     _after_match(db, match, home, away, hx, ax)
     db.commit()
     return ev
+
+
+def _record_ratings(db, match, home, away, ev2):
+    """Insan kuluplerinin oyunculari icin mac puani + hareket istatistikleri (AI-AI maclarinda tutulmaz)."""
+    from . import rating
+    if _light(home, away) or (home.owner_id is None and away.owner_id is None): return
+    ev1 = None
+    try:
+        with open(event_path(match.id, 1)) as f: ev1 = json.load(f)
+    except Exception: pass
+    res = rating.rate_match([ev1, ev2], match.home_goals, match.away_goals)
+    owners = {"home": home if home.owner_id is not None else None, "away": away if away.owner_id is not None else None}
+    for pid, o in res.items():
+        club = owners.get(o["side"])
+        if club is None: continue
+        db.add(models.PlayerMatchRating(match_id=match.id, player_id=pid, club_id=club.id, season=match.season, rating=o["rating"], stats=o["stats"]))
 
 
 def _goal_list(ev: dict) -> list:

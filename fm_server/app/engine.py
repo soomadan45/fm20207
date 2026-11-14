@@ -2,7 +2,7 @@
 Bir devre = 15 faz; her faz bir takimin topa sahip oldugu bir hamle. Ciktisi 2D oynatici icin olay dosyasidir."""
 import random
 from dataclasses import dataclass, field
-from . import config
+from . import config, rating
 from .generator import FOCUS
 
 E = config.ENGINE
@@ -168,6 +168,7 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
                 aw = [p["abilities"].get("passing", 10) + p["abilities"].get("vision", 10) + (4 if p["position"] == "MID" else 0) for p in cands]
                 if cands:
                     a = ar.choices(cands, weights=aw)[0]; assist = {"id": a["id"], "name": a["name"]}
+        acts, rt = ([], {}) if light else rating.phase_acts(random.Random(seed * 733 + half * 19 + i), teams[att_s].players, teams[def_s].players, reds, outcome, scorer, assist, pen, dev, a_val / max(1e-9, d_val))   # ayri RNG: sonucu etkilemez
         # 2D: top yolu (ev sahibi sag kaleye atakta; 2. yarida yon degisir)
         right = (att_s == "home") == (half == 1)
         gx = PITCH_W if right else 0.0
@@ -183,8 +184,8 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
                               "away": slot_positions(away.formation, [p for p in away.players if p["id"] not in reds] if reds else away.players, half != 1, bx, by, 0.28 if att_s == "away" else 0.12)})
         phases.append({"i": i, "minute": minute, "possession": att_s, "outcome": outcome,
                        "player": {"id": scorer["id"], "name": scorer["name"]} if scorer else None, "assist": assist,
-                       "score": [hs, as_], "keyframes": keyframes, **({"disc": dev, "penalty": pen} if ref is not None else {})})
+                       "score": [hs, as_], "keyframes": keyframes, **({"disc": dev, "penalty": pen} if ref is not None else {}), **({"acts": acts, "rt": rt} if not light else {})})
     return {**({"referee": ref, "discipline": {"yellows": yel, "reds": reds, "direct": direct}} if ref is not None else {}),"half": half, "seed": seed, "duration_s": E["half_seconds"], "pitch": [PITCH_W, PITCH_H],
             "home": {"id": home.club_id, "name": home.name, "formation": home.formation, "players": _roster(home)},
             "away": {"id": away.club_id, "name": away.name, "formation": away.formation, "players": _roster(away)},
-            "phases": phases, "score_after": [hs, as_]}
+            "phases": phases, "score_after": [hs, as_], "rating": {"base": rating.BASE, "e": rating.POS_E, "k": rating.POS_K, "end": rating.END}}

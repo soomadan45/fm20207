@@ -490,3 +490,16 @@ class TradeOffer(Base):
     season: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(10), default="pending")   # pending | accepted | declined | cancelled | expired
     created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+
+
+class PlayerMatchRating(Base):
+    """Insan kuluplerinin oyuncularinin mac puani ve hareket istatistikleri (bkz. rating.py)."""
+    __tablename__ = "player_match_ratings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    match_id: Mapped[int] = mapped_column(Integer, index=True)
+    player_id: Mapped[int] = mapped_column(Integer, index=True)
+    club_id: Mapped[int] = mapped_column(Integer)
+    season: Mapped[int] = mapped_column(Integer)
+    rating: Mapped[float] = mapped_column(Float)
+    stats: Mapped[dict] = mapped_column(JSON, default=dict)
+    __table_args__ = (UniqueConstraint("match_id", "player_id", name="uq_pmr_match_player"),)

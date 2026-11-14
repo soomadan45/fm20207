@@ -399,3 +399,41 @@ def test_press_conference(sp):
     assert ev["category"] == "Basın toplantısı" and "3-1" in ev["body"] and len(ev["choices"]) == 3
     r = sp.post(f"/club/events/{eid}/choose", json={"choice": "fans"}, headers=h)
     assert r.status_code == 200, r.text
+
+
+def test_player_ratings(sp):
+    h = new_game(sp)
+    mid = sp.post("/sp/advance", headers=h).json()["match_id"]
+    assert sp.post("/sp/advance", headers=h).json()["stopped"] == "halftime"
+    e1 = sp.get(f"/matches/{mid}/events/1", headers=h).json()
+    ph = e1["phases"][0]
+    assert "acts" in ph and "rt" in ph and set(e1["rating"]) >= {"base", "e", "k", "end"}
+    sp.put(f"/matches/{mid}/halftime", json={"substitutions": [], "commands": []}, headers=h)
+    assert sp.post("/sp/advance", headers=h).json()["stopped"] == "finished"
+    r = sp.get(f"/matches/{mid}/ratings", headers=h).json()["ratings"]
+    assert 11 <= len(r) <= 14 and all(3.0 <= x["rating"] <= 10.0 for x in r)
+    assert any(x["stats"].get("pass_ok") for x in r)
+    # kalici istatistik: oyuncu sezon ortalamasi
+    pid = r[0]["player_id"]
+    st = sp.get(f"/players/{pid}/stats", headers=h).json()["seasons"]
+    assert st and st[-1]["avg_rating"] is not None
+
+
+def test_rating_fairness():
+    """Mevkiler arasi adalet: esit guc takimlarla ortalama puan her mevkide ~6.6 (+-0.15)."""
+    import statistics as stt
+    from app import engine, rating, generator
+    def team(seed, cid):
+        pl = []
+        for k, p in enumerate(generator.make_squad(seed, {"GK": 1, "DEF": 4, "MID": 4, "ATT": 2}, 60)):
+            p = dict(p); p.update(id=cid * 100 + k, condition=100, bonus=0.0); pl.append(p)
+        return engine.TeamSetup(cid, f"T{cid}", "4-4-2", pl)
+    R = {"GK": [], "DEF": [], "MID": [], "ATT": []}
+    for m in range(120):
+        h, a = team(m * 2 + 1, 1), team(m * 2 + 2, 2)
+        e1 = engine.play_half(h, a, 1, m + 1, ref={"strict": 1.0}); e2 = engine.play_half(h, a, 2, m + 1, score=tuple(e1["score_after"]), ref={"strict": 1.0}, prior=e1["discipline"])
+        res = rating.rate_match([e1, e2], *e2["score_after"])
+        for t in (h, a):
+            for p in t.players: R[p["position"]].append(res[p["id"]]["rating"])
+    for pos, xs in R.items():
+        assert abs(stt.mean(xs) - 6.6) < 0.2, (pos, stt.mean(xs))

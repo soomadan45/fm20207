@@ -471,7 +471,20 @@ def clear_notifications(user: models.User = Depends(current_user), db: Session =
 @app.get("/players/{pid}/stats")
 def player_stats(pid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(models.PlayerSeason).where(models.PlayerSeason.player_id == pid).order_by(models.PlayerSeason.season, models.PlayerSeason.id)).all()
-    return {"seasons": [{"season": r.season, "club": r.club_name, "apps": r.apps, "goals": r.goals, "assists": r.assists} for r in rows]}
+    rt = {}
+    for sea, v in db.execute(select(models.PlayerMatchRating.season, models.PlayerMatchRating.rating).where(models.PlayerMatchRating.player_id == pid)).all():
+        rt.setdefault(sea, []).append(v)
+    return {"seasons": [{"season": r.season, "club": r.club_name, "apps": r.apps, "goals": r.goals, "assists": r.assists,
+                         "avg_rating": round(sum(rt[r.season]) / len(rt[r.season]), 2) if rt.get(r.season) else None} for r in rows]}
+
+
+@app.get("/matches/{match_id}/ratings")
+def match_ratings(match_id: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    """Bitmis macin kalici oyuncu puanlari (insan kuluplerinin oyunculari)."""
+    m = db.get(models.Match, match_id)
+    if not m or m.status != "finished": raise HTTPException(404, "not_found")
+    rows = db.execute(select(models.PlayerMatchRating, models.Player.name, models.Player.position).join(models.Player, models.Player.id == models.PlayerMatchRating.player_id).where(models.PlayerMatchRating.match_id == match_id)).all()
+    return {"ratings": sorted([{"player_id": r.player_id, "club_id": r.club_id, "name": n, "pos": pos, "rating": r.rating, "stats": r.stats} for r, n, pos in rows], key=lambda x: -x["rating"])}
 
 
 @app.get("/club/matches")
