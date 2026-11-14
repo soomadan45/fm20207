@@ -5,6 +5,7 @@ from fastapi import FastAPI, Depends, HTTPException, Header, Request, Body
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import os as _os
+import json
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -281,6 +282,44 @@ def get_lineup(user: models.User = Depends(current_user), db: Session = Depends(
         return {"formation": c.formation, "starters": [], "roles": {}, "commands": [], "style": "possession", "instructions": {}}
     return {"formation": lu.formation, "starters": lu.starters, "roles": lu.roles, "commands": lu.commands,
             "style": lu.style, "instructions": lu.instructions}
+
+
+PROFILE_SLOTS = 3
+
+
+class ProfileIn(BaseModel):
+    name: str
+    data: dict
+
+
+@app.get("/club/tactic-profiles")
+def tactic_profiles(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db)
+    rows = db.scalars(select(models.TacticProfile).where(models.TacticProfile.club_id == c.id).order_by(models.TacticProfile.slot)).all()
+    return {"slots": PROFILE_SLOTS, "profiles": [{"slot": r.slot, "name": r.name, "data": r.data} for r in rows]}
+
+
+@app.put("/club/tactic-profiles/{slot}")
+def save_tactic_profile(slot: int, body: ProfileIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db)
+    if not 1 <= slot <= PROFILE_SLOTS: raise HTTPException(422, "bad_slot")
+    name = body.name.strip()[:24]
+    if not name: raise HTTPException(422, "name_required")
+    d = body.data
+    if d.get("formation") not in FORMATIONS or len(d.get("starters", [])) != 11 or len(json.dumps(d)) > 6000: raise HTTPException(422, "bad_profile")
+    r = db.scalar(select(models.TacticProfile).where(models.TacticProfile.club_id == c.id, models.TacticProfile.slot == slot))
+    if r: r.name, r.data = name, d
+    else: db.add(models.TacticProfile(club_id=c.id, slot=slot, name=name, data=d))
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/club/tactic-profiles/{slot}")
+def delete_tactic_profile(slot: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db)
+    r = db.scalar(select(models.TacticProfile).where(models.TacticProfile.club_id == c.id, models.TacticProfile.slot == slot))
+    if r: db.delete(r); db.commit()
+    return {"ok": True}
 
 
 @app.put("/club/lineup")

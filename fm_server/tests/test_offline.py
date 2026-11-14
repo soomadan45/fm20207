@@ -437,3 +437,18 @@ def test_rating_fairness():
             for p in t.players: R[p["position"]].append(res[p["id"]]["rating"])
     for pos, xs in R.items():
         assert abs(stt.mean(xs) - 6.6) < 0.2, (pos, stt.mean(xs))
+
+
+def test_tactic_profiles(sp):
+    h = new_game(sp)
+    lu = sp.get("/club/lineup", headers=h).json()
+    starters = [x["id"] for x in sp.get("/club/squad", headers=h).json()["players"]][:11]
+    data = {"formation": lu["formation"], "starters": starters, "roles": {}, "style": "counter", "instructions": {}, "commands": []}
+    assert sp.put("/club/tactic-profiles/1", json={"name": "Deplasman", "data": data}, headers=h).status_code == 200
+    assert sp.put("/club/tactic-profiles/4", json={"name": "x", "data": data}, headers=h).status_code == 422
+    assert sp.put("/club/tactic-profiles/2", json={"name": "bad", "data": {"formation": "9-9-9", "starters": []}}, headers=h).status_code == 422
+    sp.put("/club/tactic-profiles/1", json={"name": "Ev sahibi", "data": data}, headers=h)
+    r = sp.get("/club/tactic-profiles", headers=h).json()
+    assert len(r["profiles"]) == 1 and r["profiles"][0]["name"] == "Ev sahibi" and r["profiles"][0]["data"]["style"] == "counter"
+    sp.delete("/club/tactic-profiles/1", headers=h)
+    assert sp.get("/club/tactic-profiles", headers=h).json()["profiles"] == []

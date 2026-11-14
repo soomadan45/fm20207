@@ -133,6 +133,11 @@ body.mmode #topbar,body.mmode #tabs,body.mmode #adv{display:none!important}
 @media (min-aspect-ratio:3/2){#app{padding-top:calc(54px + var(--sat))}}
 #drawer{position:fixed;top:0;bottom:0;left:0;width:min(280px,82vw);background:var(--card);border-right:1px solid var(--line);transform:translateX(-105%);transition:transform .22s ease;z-index:90;padding:14px;overflow:auto;box-shadow:10px 0 30px #0008}#drawer.open{transform:none}
 #drawer button{display:block;width:100%;text-align:left;margin:6px 0;padding:12px}
+.tkw{display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.75fr) minmax(0,1.1fr);gap:10px}
+.tkw>*{min-width:0;min-height:0;overflow:auto}.tkL{display:flex;flex-direction:column}.tkL .lps{flex:1;max-height:none!important}
+.tkC{display:flex;flex-direction:column;align-items:center;justify-content:center}.tkC .lp{width:min(100%,calc((var(--tkh,400px) - 24px) * 1.544))}
+.tkR>.card{overflow:visible}
+.tkw .sm,.tkt .sm,.tkt select{min-height:32px;min-width:0;padding:0 8px;font-size:12.5px;border-radius:9px}.tkt{margin-bottom:6px!important}.tkw .card{padding:10px}.tkw select{min-height:34px}.tkR [data-sty]{flex:1 1 45%}
 .lpw{display:grid;gap:10px;grid-template-columns:1fr}
 @media (min-aspect-ratio:3/2){.lpw{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}.lps{max-height:calc(100vh - 150px)}}
 @media (max-aspect-ratio:3/2){.lps{max-height:340px}}
@@ -547,7 +552,7 @@ function openMenu() {
   const items = [['league', 'list', 'Lig tablosu ve fikstür'], ['match', 'play', 'Maçlar (tekrar izle)'], ['club', 'mega', 'Taraftar ve kulüp'], ['board', 'bank', 'Yönetim ve kredi'], ['academy', 'cap', 'Akademi'], ['infra', 'stadium', 'Tesisler ve kurmaylar'], ['coach', 'tie', 'Teknik direktör'], ['cup', 'trophy', 'Ulusal Kupa'], ['cont', 'globe', 'Kıta ligleri'], ['save', 'save', 'Kayıt / Yedek']];
   if (!window.FM_OFFLINE) items.splice(2, 0, ['dm', 'mega', 'Mesajlar ve takas']);
   const d = $('#drawer'); d.innerHTML = `<div class="row sp"><div class="row">${emblem(ST.club.name, 28)}<b>${esc(ST.club.name)}</b></div><button class="sm" id="dx" style="width:44px;margin:0" aria-label="Kapat">✕</button></div><h2>Menü</h2>` +
-    items.map(([k, i, n]) => `<button data-mn="${k}">${ic(i, 20)}<span>${n}</span></button>`).join('') + (window.FM_OFFLINE ? '' : `<button data-mn="dev">${ic('tool', 20)}<span>Test paneli</span></button>`) + '<h2>Yoğunluk</h2><div class="row" id="dns" style="gap:6px">' + [['compact', 'Kompakt'], ['normal', 'Dengeli'], ['roomy', 'Ferah']].map(([k, n]) => `<button class="sm ${(document.documentElement.dataset.dens || 'normal') === k ? 'pri' : ''}" data-dn="${k}">${n}</button>`).join('') + '</div>' + '<h2>Hesap</h2><button id="dlo">Çıkış</button><div class="mut" style="font-size:11px;margin-top:12px">Sürüm 2.5 · yapı 2026-11-13 · tasarım sistemi v2</div>';
+    items.map(([k, i, n]) => `<button data-mn="${k}">${ic(i, 20)}<span>${n}</span></button>`).join('') + (window.FM_OFFLINE ? '' : `<button data-mn="dev">${ic('tool', 20)}<span>Test paneli</span></button>`) + '<h2>Yoğunluk</h2><div class="row" id="dns" style="gap:6px">' + [['compact', 'Kompakt'], ['normal', 'Dengeli'], ['roomy', 'Ferah']].map(([k, n]) => `<button class="sm ${(document.documentElement.dataset.dens || 'normal') === k ? 'pri' : ''}" data-dn="${k}">${n}</button>`).join('') + '</div>' + '<h2>Hesap</h2><button id="dlo">Çıkış</button><div class="mut" style="font-size:11px;margin-top:12px">Sürüm 2.6 · yapı 2026-11-13 · tasarım sistemi v2</div>';
   d.querySelectorAll('[data-dn]').forEach(b => b.onclick = () => { setDens(b.dataset.dn); d.querySelectorAll('[data-dn]').forEach(x => x.classList.toggle('pri', x === b)); });
   d.classList.add('open'); $('#dx').onclick = () => d.classList.remove('open'); $('#dlo').onclick = () => { d.classList.remove('open'); logout(); };
   d.querySelectorAll('[data-mn]').forEach(b => b.onclick = () => { d.classList.remove('open'); stopPlay(); if (['dev', 'league', 'match'].includes(b.dataset.mn)) ST.tab = b.dataset.mn; else { ST.tab = 'more'; ST.sub = b.dataset.mn; } render(); });
@@ -854,6 +859,7 @@ function pitchHTML(lu, tac) {
 }
 function cb2(c) { return `<span class="bar" style="width:40px;display:inline-block;vertical-align:middle"><i style="width:${c}%;background:${c < 40 ? '#f87171' : c < 65 ? '#fbbf24' : ''}"></i></span>`; }
 async function viewLineup() {
+  if (sqWide()) return viewLineupWide();
   const lu = ST.lineup; const sc = $('#view .lps'); const sy = sc ? sc.scrollTop : 0;
   let tac = null;
   if (LP.mode === 'tactics') { try { tac = LP.tac = await A('/club/tactics'); } catch (e) { LP.tacErr = e.message; LP.tac = null; }
@@ -888,11 +894,73 @@ async function viewLineup() {
   const ns = $('#view .lps'); if (ns) ns.scrollTop = sy;
   wireLineup(lu, tac);
 }
+
+/* ---------- Taktik: yatay 3 alan (sol havuz · orta saha · sağ talimatlar) ---------- */
+const lpSnap = lu => JSON.stringify({ f: lu.formation, s: lu.starters, r: lu.roles, c: lu.commands || [], y: lu.style, i: lu.instructions || {} });
+const INS_NOTE = { balanced: 'Oyuncu rolüne göre dengeli oynar.', attack: 'Orta saha ve forvetin gücü artar, defans oyuncusunun düşer.', defend: 'Defans (ve kısmen orta saha) güçlenir, forvet zayıflar.', press: 'Kaleci dışındaki oyuncular baskıyla hafif güçlenir.' };
+async function viewLineupWide() {
+  const lu = ST.lineup, keep = $('#view .tkL .lps'), sy = keep ? keep.scrollTop : 0;
+  if (LP.origObj !== lu) { LP.origObj = lu; LP.orig = lpSnap(lu); LP.prof = null; LP.sel = null; LP.pick = null; }
+  LP.mode = 'lineup';
+  const issue = lineupIssue(lu); let tac = null;
+  if (!issue) { try { tac = LP.tac = await A('/club/tactics'); } catch (e) { if (!LP.orig || LP.orig === lpSnap(lu)) { try { await saveLineup(); LP.orig = lpSnap(lu); tac = LP.tac = await A('/club/tactics'); } catch (e2) { LP.tacErr = e2.message; } } else LP.tacErr = e.message; } }
+  if (!LP.prof) { try { LP.prof = (await A('/club/tactic-profiles')).profiles; } catch (e) { LP.prof = []; } }
+  const slots = slotsOf(lu), used = new Set(lu.starters.filter(Boolean)), dirty = lpSnap(lu) !== LP.orig;
+  const chosen = lu.starters.filter(Boolean); let sum = 0, n = 0;
+  for (let i = 0; i < chosen.length; i++) for (let j = i + 1; j < chosen.length; j++) { sum += bond(chosen[i], chosen[j]); n++; }
+  const selP = LP.sel != null && slots[LP.sel] && slots[LP.sel].id ? ST.squad.find(p => p.id === slots[LP.sel].id) : null;
+  const order = { GK: 0, DEF: 1, MID: 2, ATT: 3 };
+  const list = ST.squad.filter(p => LP.filt === 'ALL' || p.position === LP.filt).sort((a, b) => order[a.position] - order[b.position] || rating(b) - rating(a));
+  const tp = selP && tac && tac.players.find(x => x.player_id === selP.id), curIns = selP ? ((lu.instructions || {})[selP.id] || 'balanced') : 'balanced';
+  const left = `<div class="row" style="gap:4px;flex-wrap:wrap;margin-bottom:6px">${[['ALL', 'Hepsi'], ['GK', 'K'], ['DEF', 'D'], ['MID', 'O'], ['ATT', 'F']].map(([k, t]) => `<button class="sm ${LP.filt === k ? 'pri' : ''}" data-lf="${k}">${t}</button>`).join('')}</div>
+    <div class="mut" style="font-size:11px;margin-bottom:4px">Avatardan sürükle ya da oyuncuya, sonra sahadaki yere dokun</div>
+    <div class="lps">${list.map(p => `<div class="tpr ${used.has(p.id) ? 'in' : ''} ${NA(p) ? 'inj' : ''} ${LP.pick === p.id ? 'sel' : ''}" data-row="${p.id}"><span class="lav sm" ${NA(p) ? '' : `data-drag="${p.id}"`}>${avatar(p, 28)}</span><span class="pos-${p.position}" style="width:26px;font-size:12px">${p.position}</span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px">${esc(p.name)}${NAX(p)}${used.has(p.id) ? ' ✔' : ''}</b><span class="acc" style="width:32px;text-align:right;font-size:12.5px">${rating(p).toFixed(1)}</span>${cb2(Math.round(p.condition))}</div>`).join('')}</div>`;
+  const styleCard = tac ? `<div class="card" style="margin:0 0 8px"><div class="mut" style="font-size:12px">Oyun anlayışı</div><div class="row" style="gap:4px;flex-wrap:wrap;margin:6px 0">${Object.entries(STYLE_TR).map(([k, v]) => `<button class="sm ${lu.style === k ? 'pri' : ''}" data-sty="${k}">${v} <small>${tac.styles[k]}</small></button>`).join('')}</div>
+    <div class="kv"><div><small>Stil uyumu</small><b>${tac.style_fit}</b></div><div><small>Aşinalık</small><b>${tac.familiarity}</b></div><div><small>Çarpan</small><b class="${tac.team_mult >= 1 ? 'acc' : 'warn'}">${(tac.team_mult * 100 - 100).toFixed(1)}%</b></div><div><small>Birim uyumu</small><b>${n ? (sum / n).toFixed(1) : '-'}</b></div></div>
+    <div class="mut" style="margin-top:6px;font-size:11.5px">Rol halkaları: yeşil uygun, sarı biraz düşük, kırmızı uygunsuz.${dirty ? ' Değişiklikler kaydedilince hesaplar güncellenir.' : ''}</div></div>`
+    : `<div class="card" style="margin:0 0 8px"><b>Taktik henüz hazır değil</b><div class="mut" style="margin-top:4px;font-size:12.5px">${esc(issue || LP.tacErr || '')} ${issue ? '' : 'Önce Kaydet\'e bas.'}</div></div>`;
+  const playerCard = selP ? `<div class="card" style="margin:0 0 8px"><div class="row sp"><b>${esc(selP.name)}</b><span class="mut" style="font-size:12px">${POSNAME[selP.position]}${tp ? ' · uyum ' + tp.fit : ''}</span></div>
+    <div class="mut" style="font-size:11.5px;margin:6px 0 2px">Rol</div>${tp ? `<div class="row" style="gap:6px"><select id="rl" style="flex:1">${ROLES[selP.position].map(r => `<option value="${r}" ${r === tp.role ? 'selected' : ''}>${ROLE_TR[r]}</option>`).join('')}</select><button class="sm" id="rb">En uygun: ${ROLE_TR[tp.best_role]}</button></div>`
+      : `<select id="rol" style="width:100%"><option value="">Rol</option>${ROLES[selP.position].map(r => `<option value="${r}" ${lu.roles[selP.id] === r ? 'selected' : ''}>${ROLE_TR[r]}</option>`).join('')}</select>`}
+    <div class="mut" style="font-size:11.5px;margin:8px 0 2px">Oyuncu talimatı</div><select id="ins" style="width:100%">${Object.entries(INS_TR).map(([k, v]) => `<option value="${k}" ${k === curIns ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    <div class="mut" style="font-size:11.5px;margin-top:4px">${INS_NOTE[curIns]}</div><button class="sm" id="rm" style="margin-top:8px">Sahadan çıkar</button></div>`
+    : `<div class="card mut" style="margin:0 0 8px;font-size:12.5px">Rol ve talimat için sahadaki bir oyuncuya dokun.</div>`;
+  const cmdCard = `<details class="card" style="margin:0"><summary><b>Ön komutlar</b> <span class="mut">(${(lu.commands || []).length}/5)</span></summary>${(lu.commands || []).map((c, i) => `<div class="row sp" style="margin-top:6px"><span style="font-size:12.5px">${COND_TR[c.condition]} → <b>${ACT_TR[c.action]}</b></span><button class="sm" data-del="${i}">Sil</button></div>`).join('')}
+    <div class="row" style="margin-top:8px;gap:4px"><select id="cc" style="flex:1;min-width:0">${Object.entries(COND_TR).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><select id="ca" style="flex:1;min-width:0">${Object.entries(ACT_TR).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><button class="sm" id="cadd">Ekle</button></div></details>`;
+  $('#view').innerHTML = `<div class="row tkt" style="gap:6px;margin-bottom:8px;flex-wrap:nowrap"><select id="fm" style="width:auto">${Object.keys(FORM).map(f => `<option ${f === lu.formation ? 'selected' : ''}>${f}</option>`).join('')}</select><button class="sm" id="au">Otomatik</button><button class="sm" id="pf">Profiller${LP.prof.length ? ' (' + LP.prof.length + ')' : ''}</button><span style="flex:1"></span>${dirty ? '<span class="mut" style="font-size:12px">Kaydedilmedi</span>' : ''}<button class="sm" id="ud" ${dirty ? '' : 'disabled'}>Geri al</button><button class="pri sm" id="sv" ${issue ? 'disabled' : ''}>Kaydet</button></div>
+  <div class="tkw"><div class="tkL">${left}</div><div class="tkC">${pitchHTML(lu, tac)}${issue ? `<div class="warnb">⚠ ${esc(issue)}</div>` : ''}</div><div class="tkR">${styleCard}${playerCard}${cmdCard}</div></div>`;
+  const w = $('#view .tkw'), tb = $('#tabs'), th = tb && tb.style.display !== 'none' ? tb.offsetHeight : 0;
+  if (w) { const h = Math.max(220, innerHeight - w.getBoundingClientRect().top - th - 18); w.style.height = h + 'px'; w.style.setProperty('--tkh', h + 'px'); }
+  const ns = $('#view .tkL .lps'); if (ns) ns.scrollTop = sy;
+  wireLineup(lu, tac);
+  $('#ud').onclick = () => { const o = JSON.parse(LP.orig); Object.assign(lu, { formation: o.f, starters: o.s, roles: o.r, commands: o.c, style: o.y, instructions: o.i }); LP.sel = null; LP.pick = null; viewLineup(); };
+  $('#pf').onclick = () => profileModal(lu);
+}
+function profileModal(lu) {
+  const md = document.createElement('div'); md.className = 'modal'; document.body.appendChild(md);
+  const draw = () => {
+    md.innerHTML = `<div style="max-width:520px"><div class="row sp"><h2 style="margin:0">Kayıtlı taktikler</h2><button class="sm" id="pc2">✕</button></div><div class="mut" style="font-size:12px;margin:4px 0 8px">Diziliş, ilk 11, roller, oyun anlayışı, talimatlar ve ön komutlar birlikte kaydedilir. En fazla 3 profil.</div>
+    ${[1, 2, 3].map(sl => { const p = LP.prof.find(x => x.slot === sl); return `<div class="card" style="margin:0 0 8px"><div class="row sp"><b>${p ? esc(p.name) : 'Boş yuva ' + sl}</b>${p ? `<span class="mut" style="font-size:12px">${esc(p.data.formation)} · ${esc(STYLE_TR[p.data.style] || '')}</span>` : ''}</div>
+      <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap"><input id="pn${sl}" maxlength="24" placeholder="Ad" value="${p ? esc(p.name) : ''}" style="flex:1 1 120px;min-width:0">${p ? `<button class="sm pri" data-pl="${sl}">Yükle</button>` : ''}<button class="sm" data-ps="${sl}">${p ? 'Üstüne yaz' : 'Mevcutu kaydet'}</button>${p ? `<button class="sm" data-pd="${sl}">Sil</button>` : ''}</div></div>`; }).join('')}</div>`;
+    md.querySelector('#pc2').onclick = () => md.remove();
+    md.querySelectorAll('[data-ps]').forEach(b => b.onclick = () => guard(async () => {
+      const sl = +b.dataset.ps, nm = md.querySelector('#pn' + sl).value.trim() || 'Taktik ' + sl; if (lineupIssue(lu)) return toast(lineupIssue(lu), true);
+      await api('/club/tactic-profiles/' + sl, { method: 'PUT', body: { name: nm, data: { formation: lu.formation, starters: lu.starters, roles: lu.roles, style: lu.style, instructions: lu.instructions || {}, commands: lu.commands || [] } } });
+      LP.prof = (await A('/club/tactic-profiles')).profiles; toast('Taktik kaydedildi ✔'); draw(); }));
+    md.querySelectorAll('[data-pd]').forEach(b => b.onclick = () => guard(async () => { await api('/club/tactic-profiles/' + b.dataset.pd, { method: 'DELETE' }); LP.prof = (await A('/club/tactic-profiles')).profiles; draw(); }));
+    md.querySelectorAll('[data-pl]').forEach(b => b.onclick = () => {
+      const p = LP.prof.find(x => x.slot === +b.dataset.pl), d = p.data, ids = new Set(ST.squad.map(q => q.id)); let lost = 0;
+      lu.formation = d.formation; lu.starters = (d.starters || []).map(id => { if (ids.has(id) && !NA(ST.squad.find(q => q.id === id))) return id; lost++; return null; });
+      lu.roles = d.roles || {}; lu.style = d.style || lu.style; lu.instructions = d.instructions || {}; lu.commands = d.commands || [];
+      md.remove(); LP.sel = null; LP.pick = null; toast(lost ? `Yüklendi: ${lost} oyuncu artık kadroda yok ya da oynayamıyor, boşları doldur` : 'Taktik yüklendi — Kaydet\'e basınca uygulanır', !!lost); viewLineup(); });
+  };
+  draw();
+}
 async function saveLineup() {
   const lu = ST.lineup; if (lineupIssue(lu)) return toast(lineupIssue(lu), true);
   const roles = {}; Object.entries(lu.roles).forEach(([k, v]) => { if (lu.starters.includes(+k)) roles[k] = v; });
   await api('/club/lineup', { method: 'PUT', body: { formation: lu.formation, starters: lu.starters, roles, commands: lu.commands || [], style: lu.style || 'possession', instructions: Object.fromEntries(Object.entries(lu.instructions || {}).filter(([k]) => lu.starters.includes(+k))) } });
-  toast('Kaydedildi ✔');
+  LP.orig = lpSnap(lu); toast('Kaydedildi ✔');
 }
 function wireLineup(lu, tac) {
   const V = $('#view'), redo = () => viewLineup();
@@ -900,7 +968,7 @@ function wireLineup(lu, tac) {
   V.querySelectorAll('[data-lf]').forEach(b => b.onclick = () => { LP.filt = b.dataset.lf; redo(); });
   $('#fm').onchange = e => { autoLineup(e.target.value); LP.sel = null; redo(); };
   $('#au').onclick = () => { autoLineup(lu.formation); LP.sel = null; redo(); };
-  $('#sv').onclick = () => guard(async () => { await saveLineup(); if (LP.mode === 'tactics') redo(); });
+  $('#sv').onclick = () => guard(async () => { await saveLineup(); if (LP.mode === 'tactics' || sqWide()) redo(); });
   V.querySelectorAll('.ls').forEach(el => el.onclick = () => { if (LP.noclick) return; const i = +el.dataset.slot; if (LP.pick) placeP(LP.pick, i); else LP.sel = LP.sel === i ? null : i; redo(); });
   V.querySelectorAll('[data-row]').forEach(el => el.onclick = () => { if (LP.noclick) return; const id = +el.dataset.row; if (LP.sel != null) placeP(id, LP.sel); else LP.pick = LP.pick === id ? null : id; redo(); });
   V.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { lu.commands.splice(+b.dataset.del, 1); redo(); });

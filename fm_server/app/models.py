@@ -503,3 +503,14 @@ class PlayerMatchRating(Base):
     rating: Mapped[float] = mapped_column(Float)
     stats: Mapped[dict] = mapped_column(JSON, default=dict)
     __table_args__ = (UniqueConstraint("match_id", "player_id", name="uq_pmr_match_player"),)
+
+
+class TacticProfile(Base):
+    """Kayitli taktik profilleri (kulup basina 3 yuva): dizilis, ilk 11, roller, stil, talimatlar, on komutlar."""
+    __tablename__ = "tactic_profiles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    club_id: Mapped[int] = mapped_column(Integer, index=True)
+    slot: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(String(24))
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    __table_args__ = (UniqueConstraint("club_id", "slot", name="uq_tactic_profile_slot"),)
