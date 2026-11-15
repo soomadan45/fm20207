@@ -13,6 +13,7 @@ FORMATION_SLOTS = {
     "3-5-2": [(.04, .5)] + [(.22, y) for y in (.25, .5, .75)] + [(.5, y) for y in (.1, .3, .5, .7, .9)] + [(.75, .35), (.75, .65)],
     "4-5-1": [(.04, .5)] + [(.22, y) for y in (.15, .38, .62, .85)] + [(.5, y) for y in (.1, .3, .5, .7, .9)] + [(.78, .5)],
 }
+_NFX = {"poss": 1.0, "att": 1.0, "de": 1.0, "opp_att": 1.0, "conv_opp": 1.0, "fat": 1.0}
 POS_ORDER = {"GK": 0, "DEF": 1, "MID": 2, "ATT": 3}
 
 
@@ -27,6 +28,8 @@ class TeamSetup:
     spirit: float = 50.0
     confidence: float = 50.0
     tact: float = 1.0        # rol, stil ve asinalik birlesik carpani (belge bolum 5.4)
+    fx: dict = field(default_factory=dict)   # takim talimatlari etkileri (tactics.team_effects); bos = notr
+    ti: dict = field(default_factory=dict)   # ham talimatlar (-1/0/1), 2D konumlar icin
 
 
 def player_rating(p: dict) -> float:
@@ -52,13 +55,14 @@ def line_ratings(t: TeamSetup) -> dict:
             "gk": (0.5 * g + 0.5 * team) * m_unit * tc}
 
 
-def slot_positions(formation: str, players: list, attack_right: bool, ball_x: float, ball_y: float, press: float):
+def slot_positions(formation: str, players: list, attack_right: bool, ball_x: float, ball_y: float, press: float, line: int = 0):
     """22 oyuncu icin kaba konum: formasyon yuvasi + topa dogru kayma (metre)."""
     ordered = sorted(players, key=lambda p: POS_ORDER[p["position"]])
     out = []
     for (sx, sy), p in zip(FORMATION_SLOTS[formation], ordered):
         x = sx * PITCH_W if attack_right else (1 - sx) * PITCH_W
         y = sy * PITCH_H
+        if p["position"] in ("DEF", "MID") and line: x += (1 if attack_right else -1) * 0.045 * PITCH_W * line      # savunma hatti yuksek/derin
         if p["position"] != "GK":
             x += press * (ball_x - x); y += press * 0.5 * (ball_y - y)
         out.append([p["id"], round(max(0, min(PITCH_W, x)), 1), round(max(0, min(PITCH_H, y)), 1)])
@@ -109,16 +113,17 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
     for i in range(n):
         minute = (0 if half == 1 else 45) + int((i + 0.5) * 3)
         ma = {s: _mods(teams[s], st, s, minute, hs if s == "home" else as_, as_ if s == "home" else hs) for s in ("home", "away")}
-        mid = {s: lr[s]["mid"] * rm[s] * (E["home_adv"] if s == "home" else 1.0) for s in ("home", "away")}
+        fxs = {s: teams[s].fx or _NFX for s in ("home", "away")}
+        mid = {s: lr[s]["mid"] * rm[s] * (E["home_adv"] if s == "home" else 1.0) * fxs[s]["poss"] for s in ("home", "away")}
         p_home = mid["home"] / (mid["home"] + mid["away"])
         att_s = "home" if rng.random() < p_home else "away"
         def_s = "away" if att_s == "home" else "home"
-        a_val = lr[att_s]["att"] * rm[att_s] * ma[att_s][0] * (E["home_adv"] if att_s == "home" else 1.0)
-        d_val = lr[def_s]["de"] * rm[def_s] * ma[def_s][1] * (E["home_adv"] if def_s == "home" else 1.0)
+        a_val = lr[att_s]["att"] * rm[att_s] * ma[att_s][0] * (E["home_adv"] if att_s == "home" else 1.0) * fxs[att_s]["att"] * fxs[def_s]["opp_att"]
+        d_val = lr[def_s]["de"] * rm[def_s] * ma[def_s][1] * (E["home_adv"] if def_s == "home" else 1.0) * fxs[def_s]["de"]
         pc = min(0.95, 2 * E["c0"] * a_val ** E["k"] / (a_val ** E["k"] + d_val ** E["k"]))
         outcome, scorer = "none", None
         if rng.random() < pc:
-            cv = E["conv"] * max(0.6, min(1.5, (a_val / lr[def_s]["gk"]) ** E["gk_exp"]))
+            cv = E["conv"] * max(0.6, min(1.5, (a_val / lr[def_s]["gk"]) ** E["gk_exp"])) * fxs[def_s]["conv_opp"]
             if rng.random() < min(0.9, cv):
                 outcome = "goal"
                 if att_s == "home": hs += 1
@@ -180,8 +185,8 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
         for j, f in enumerate(() if light else (0.0, 0.5, 1.0)):    # light: izlenmeyecek mac, 2D kareleri uretme (sonuc ayni)
             bx = bx0 + (bx1 - bx0) * f; by = by0 + (by1 - by0) * f
             keyframes.append({"t": round(i * dur + f * dur, 1), "ball": [round(bx, 1), round(by, 1)],
-                              "home": slot_positions(home.formation, [p for p in home.players if p["id"] not in reds] if reds else home.players, half == 1, bx, by, 0.28 if att_s == "home" else 0.12),
-                              "away": slot_positions(away.formation, [p for p in away.players if p["id"] not in reds] if reds else away.players, half != 1, bx, by, 0.28 if att_s == "away" else 0.12)})
+                              "home": slot_positions(home.formation, [p for p in home.players if p["id"] not in reds] if reds else home.players, half == 1, bx, by, 0.28 if att_s == "home" else 0.12, home.ti.get("line", 0)),
+                              "away": slot_positions(away.formation, [p for p in away.players if p["id"] not in reds] if reds else away.players, half != 1, bx, by, 0.28 if att_s == "away" else 0.12, away.ti.get("line", 0))})
         phases.append({"i": i, "minute": minute, "possession": att_s, "outcome": outcome,
                        "player": {"id": scorer["id"], "name": scorer["name"]} if scorer else None, "assist": assist,
                        "score": [hs, as_], "keyframes": keyframes, **({"disc": dev, "penalty": pen} if ref is not None else {}), **({"acts": acts, "rt": rt} if not light else {})})

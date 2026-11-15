@@ -552,7 +552,7 @@ function openMenu() {
   const items = [['league', 'list', 'Lig tablosu ve fikstür'], ['match', 'play', 'Maçlar (tekrar izle)'], ['club', 'mega', 'Taraftar ve kulüp'], ['board', 'bank', 'Yönetim ve kredi'], ['academy', 'cap', 'Akademi'], ['infra', 'stadium', 'Tesisler ve kurmaylar'], ['coach', 'tie', 'Teknik direktör'], ['cup', 'trophy', 'Ulusal Kupa'], ['cont', 'globe', 'Kıta ligleri'], ['save', 'save', 'Kayıt / Yedek']];
   if (!window.FM_OFFLINE) items.splice(2, 0, ['dm', 'mega', 'Mesajlar ve takas']);
   const d = $('#drawer'); d.innerHTML = `<div class="row sp"><div class="row">${emblem(ST.club.name, 28)}<b>${esc(ST.club.name)}</b></div><button class="sm" id="dx" style="width:44px;margin:0" aria-label="Kapat">✕</button></div><h2>Menü</h2>` +
-    items.map(([k, i, n]) => `<button data-mn="${k}">${ic(i, 20)}<span>${n}</span></button>`).join('') + (window.FM_OFFLINE ? '' : `<button data-mn="dev">${ic('tool', 20)}<span>Test paneli</span></button>`) + '<h2>Yoğunluk</h2><div class="row" id="dns" style="gap:6px">' + [['compact', 'Kompakt'], ['normal', 'Dengeli'], ['roomy', 'Ferah']].map(([k, n]) => `<button class="sm ${(document.documentElement.dataset.dens || 'normal') === k ? 'pri' : ''}" data-dn="${k}">${n}</button>`).join('') + '</div>' + '<h2>Hesap</h2><button id="dlo">Çıkış</button><div class="mut" style="font-size:11px;margin-top:12px">Sürüm 2.6 · yapı 2026-11-13 · tasarım sistemi v2</div>';
+    items.map(([k, i, n]) => `<button data-mn="${k}">${ic(i, 20)}<span>${n}</span></button>`).join('') + (window.FM_OFFLINE ? '' : `<button data-mn="dev">${ic('tool', 20)}<span>Test paneli</span></button>`) + '<h2>Yoğunluk</h2><div class="row" id="dns" style="gap:6px">' + [['compact', 'Kompakt'], ['normal', 'Dengeli'], ['roomy', 'Ferah']].map(([k, n]) => `<button class="sm ${(document.documentElement.dataset.dens || 'normal') === k ? 'pri' : ''}" data-dn="${k}">${n}</button>`).join('') + '</div>' + '<h2>Hesap</h2><button id="dlo">Çıkış</button><div class="mut" style="font-size:11px;margin-top:12px">Sürüm 2.7 · yapı 2026-11-13 · tasarım sistemi v2</div>';
   d.querySelectorAll('[data-dn]').forEach(b => b.onclick = () => { setDens(b.dataset.dn); d.querySelectorAll('[data-dn]').forEach(x => x.classList.toggle('pri', x === b)); });
   d.classList.add('open'); $('#dx').onclick = () => d.classList.remove('open'); $('#dlo').onclick = () => { d.classList.remove('open'); logout(); };
   d.querySelectorAll('[data-mn]').forEach(b => b.onclick = () => { d.classList.remove('open'); stopPlay(); if (['dev', 'league', 'match'].includes(b.dataset.mn)) ST.tab = b.dataset.mn; else { ST.tab = 'more'; ST.sub = b.dataset.mn; } render(); });
@@ -859,6 +859,7 @@ function pitchHTML(lu, tac) {
 }
 function cb2(c) { return `<span class="bar" style="width:40px;display:inline-block;vertical-align:middle"><i style="width:${c}%;background:${c < 40 ? '#f87171' : c < 65 ? '#fbbf24' : ''}"></i></span>`; }
 async function viewLineup() {
+  if (LP.tiObj !== ST.lineup) { try { LP.ti = await A('/club/team-instructions'); } catch (e) { LP.ti = { tempo: 0, press: 0, line: 0, passing: 0 }; } LP.tiObj = ST.lineup; LP.tiOrig = JSON.stringify(LP.ti); }
   if (sqWide()) return viewLineupWide();
   const lu = ST.lineup; const sc = $('#view .lps'); const sy = sc ? sc.scrollTop : 0;
   let tac = null;
@@ -879,6 +880,7 @@ async function viewLineup() {
     side = `<div class="card" style="margin:0 0 8px"><div class="mut">Oyun stili</div><div class="row" style="gap:4px;flex-wrap:wrap;margin:6px 0">${Object.entries(STYLE_TR).map(([k, v]) => `<button class="sm ${lu.style === k ? 'pri' : ''}" data-sty="${k}">${v} <small>${tac.styles[k]}</small></button>`).join('')}</div>
     <div class="kv"><div><small>Stil uyumu</small><b>${tac.style_fit}</b></div><div><small>Aşinalık</small><b>${tac.familiarity}</b></div><div><small>Taktik çarpanı</small><b class="${tac.team_mult >= 1 ? 'acc' : 'warn'}">${(tac.team_mult * 100 - 100).toFixed(1)}%</b></div><div><small>Birim uyumu</small><b>${n ? (sum / n).toFixed(1) : '-'}</b></div></div>
     <div class="mut" style="margin-top:6px;font-size:12px">Halkalar rol uyumunu gösterir: yeşil en uygun, sarı biraz düşük, kırmızı uygunsuz rol. Oyuncuya dokun, rolünü seç.</div></div>
+    ${tiCard(LP.ti, false)}
     ${tp ? `<div class="card" style="margin:0"><div class="row sp"><b>${esc(selP.name)}</b><span class="mut">uyum ${tp.fit}</span></div><div class="row" style="margin-top:6px"><select id="rl" style="flex:1">${ROLES[selP.position].map(r => `<option value="${r}" ${r === tp.role ? 'selected' : ''}>${ROLE_TR[r]}</option>`).join('')}</select><button class="sm" id="rb">En uygun: ${ROLE_TR[tp.best_role]}</button></div></div>` : '<div class="mut">Sahada bir oyuncuya dokun.</div>'}`;
   } else {
     side = `<div class="card"><div class="big" style="font-size:18px">Taktik henüz hazır değil</div><div class="mut" style="margin:8px 0">${esc(LP.tacErr || '')}. Önce geçerli bir ilk onbir kur.</div></div>`;
@@ -896,7 +898,14 @@ async function viewLineup() {
 }
 
 /* ---------- Taktik: yatay 3 alan (sol havuz · orta saha · sağ talimatlar) ---------- */
-const lpSnap = lu => JSON.stringify({ f: lu.formation, s: lu.starters, r: lu.roles, c: lu.commands || [], y: lu.style, i: lu.instructions || {} });
+const TI = { tempo: ['Tempo', ['Düşük', 'Normal', 'Yüksek']], press: ['Pres', ['Düşük', 'Normal', 'Yüksek']], line: ['Savunma hattı', ['Derin', 'Normal', 'Yüksek']], passing: ['Pas yaklaşımı', ['Kısa', 'Karışık', 'Direkt']] };
+const TI_NOTE = {
+  tempo: { '-1': 'Kontrollü oyun: hücum biraz zayıflar, savunma sağlamlaşır, yorgunluk %20 az.', '0': 'Dengeli.', '1': 'Hücum güçlenir ama savunma açılır; yorgunluk %20 artar (hız ve dayanıklılığı iyi takımda etki büyür).' },
+  press: { '-1': 'Topu daha az kazanırsın ama yorulmazsın (yorgunluk %25 az).', '0': 'Dengeli.', '1': 'Topu daha çok kazanırsın; savunma arkada açık kalır, yorgunluk %25 artar (dayanıklılık ve takım oyunu iyiyse etki büyür).' },
+  line: { '-1': 'Rakibin pozisyonları artar ama daha az tehlikeli olur; topa sahiplik biraz düşer.', '0': 'Dengeli.', '1': 'Rakip pozisyon üretmekte zorlanır ama bulduğu pozisyon daha tehlikeli olur; defansın hızı ve yer tutması etkiyi belirler.' },
+  passing: { '-1': 'Topa sahiplik artar, hücum yavaşlar (pas ve top kontrolü iyi takımda etki büyür).', '0': 'Dengeli.', '1': 'Topa sahiplik azalır, hücum güçlenir (kafa ve güç özelliği iyi forvet/orta saha gerekir).' } };
+const tiCard = (ti, lock) => `<div class="card" style="margin:0 0 8px"><div class="mut" style="font-size:12px">Takım talimatları</div>${Object.entries(TI).map(([k, [nm, ops]]) => `<div style="margin-top:6px"><div class="row sp" style="margin-bottom:3px"><span style="font-size:12.5px">${nm}</span></div><div class="seg" style="display:flex;width:100%">${ops.map((o, i) => `<button class="sm ${(ti[k] || 0) === i - 1 ? 'on' : ''}" style="flex:1" ${lock ? 'disabled' : `data-ti="${k}:${i - 1}"`}>${o}</button>`).join('')}</div><div class="mut" style="font-size:11px;margin-top:2px">${TI_NOTE[k][String(ti[k] || 0)]}</div></div>`).join('')}</div>`;
+const lpSnap = lu => JSON.stringify({ t: LP.ti, f: lu.formation, s: lu.starters, r: lu.roles, c: lu.commands || [], y: lu.style, i: lu.instructions || {} });
 const INS_NOTE = { balanced: 'Oyuncu rolüne göre dengeli oynar.', attack: 'Orta saha ve forvetin gücü artar, defans oyuncusunun düşer.', defend: 'Defans (ve kısmen orta saha) güçlenir, forvet zayıflar.', press: 'Kaleci dışındaki oyuncular baskıyla hafif güçlenir.' };
 async function viewLineupWide() {
   const lu = ST.lineup, keep = $('#view .tkL .lps'), sy = keep ? keep.scrollTop : 0;
@@ -928,12 +937,12 @@ async function viewLineupWide() {
   const cmdCard = `<details class="card" style="margin:0"><summary><b>Ön komutlar</b> <span class="mut">(${(lu.commands || []).length}/5)</span></summary>${(lu.commands || []).map((c, i) => `<div class="row sp" style="margin-top:6px"><span style="font-size:12.5px">${COND_TR[c.condition]} → <b>${ACT_TR[c.action]}</b></span><button class="sm" data-del="${i}">Sil</button></div>`).join('')}
     <div class="row" style="margin-top:8px;gap:4px"><select id="cc" style="flex:1;min-width:0">${Object.entries(COND_TR).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><select id="ca" style="flex:1;min-width:0">${Object.entries(ACT_TR).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><button class="sm" id="cadd">Ekle</button></div></details>`;
   $('#view').innerHTML = `<div class="row tkt" style="gap:6px;margin-bottom:8px;flex-wrap:nowrap"><select id="fm" style="width:auto">${Object.keys(FORM).map(f => `<option ${f === lu.formation ? 'selected' : ''}>${f}</option>`).join('')}</select><button class="sm" id="au">Otomatik</button><button class="sm" id="pf">Profiller${LP.prof.length ? ' (' + LP.prof.length + ')' : ''}</button><span style="flex:1"></span>${dirty ? '<span class="mut" style="font-size:12px">Kaydedilmedi</span>' : ''}<button class="sm" id="ud" ${dirty ? '' : 'disabled'}>Geri al</button><button class="pri sm" id="sv" ${issue ? 'disabled' : ''}>Kaydet</button></div>
-  <div class="tkw"><div class="tkL">${left}</div><div class="tkC">${pitchHTML(lu, tac)}${issue ? `<div class="warnb">⚠ ${esc(issue)}</div>` : ''}</div><div class="tkR">${styleCard}${playerCard}${cmdCard}</div></div>`;
+  <div class="tkw"><div class="tkL">${left}</div><div class="tkC">${pitchHTML(lu, tac)}${issue ? `<div class="warnb">⚠ ${esc(issue)}</div>` : ''}</div><div class="tkR">${styleCard}${tiCard(LP.ti, false)}${playerCard}${cmdCard}</div></div>`;
   const w = $('#view .tkw'), tb = $('#tabs'), th = tb && tb.style.display !== 'none' ? tb.offsetHeight : 0;
   if (w) { const h = Math.max(220, innerHeight - w.getBoundingClientRect().top - th - 18); w.style.height = h + 'px'; w.style.setProperty('--tkh', h + 'px'); }
   const ns = $('#view .tkL .lps'); if (ns) ns.scrollTop = sy;
   wireLineup(lu, tac);
-  $('#ud').onclick = () => { const o = JSON.parse(LP.orig); Object.assign(lu, { formation: o.f, starters: o.s, roles: o.r, commands: o.c, style: o.y, instructions: o.i }); LP.sel = null; LP.pick = null; viewLineup(); };
+  $('#ud').onclick = () => { const o = JSON.parse(LP.orig); LP.ti = o.t || LP.ti; Object.assign(lu, { formation: o.f, starters: o.s, roles: o.r, commands: o.c, style: o.y, instructions: o.i }); LP.sel = null; LP.pick = null; viewLineup(); };
   $('#pf').onclick = () => profileModal(lu);
 }
 function profileModal(lu) {
@@ -945,13 +954,13 @@ function profileModal(lu) {
     md.querySelector('#pc2').onclick = () => md.remove();
     md.querySelectorAll('[data-ps]').forEach(b => b.onclick = () => guard(async () => {
       const sl = +b.dataset.ps, nm = md.querySelector('#pn' + sl).value.trim() || 'Taktik ' + sl; if (lineupIssue(lu)) return toast(lineupIssue(lu), true);
-      await api('/club/tactic-profiles/' + sl, { method: 'PUT', body: { name: nm, data: { formation: lu.formation, starters: lu.starters, roles: lu.roles, style: lu.style, instructions: lu.instructions || {}, commands: lu.commands || [] } } });
+      await api('/club/tactic-profiles/' + sl, { method: 'PUT', body: { name: nm, data: { formation: lu.formation, starters: lu.starters, roles: lu.roles, style: lu.style, instructions: lu.instructions || {}, commands: lu.commands || [], team: LP.ti } } });
       LP.prof = (await A('/club/tactic-profiles')).profiles; toast('Taktik kaydedildi ✔'); draw(); }));
     md.querySelectorAll('[data-pd]').forEach(b => b.onclick = () => guard(async () => { await api('/club/tactic-profiles/' + b.dataset.pd, { method: 'DELETE' }); LP.prof = (await A('/club/tactic-profiles')).profiles; draw(); }));
     md.querySelectorAll('[data-pl]').forEach(b => b.onclick = () => {
       const p = LP.prof.find(x => x.slot === +b.dataset.pl), d = p.data, ids = new Set(ST.squad.map(q => q.id)); let lost = 0;
       lu.formation = d.formation; lu.starters = (d.starters || []).map(id => { if (ids.has(id) && !NA(ST.squad.find(q => q.id === id))) return id; lost++; return null; });
-      lu.roles = d.roles || {}; lu.style = d.style || lu.style; lu.instructions = d.instructions || {}; lu.commands = d.commands || [];
+      lu.roles = d.roles || {}; lu.style = d.style || lu.style; lu.instructions = d.instructions || {}; lu.commands = d.commands || []; LP.ti = d.team ? { tempo: 0, press: 0, line: 0, passing: 0, ...d.team } : { tempo: 0, press: 0, line: 0, passing: 0 };
       md.remove(); LP.sel = null; LP.pick = null; toast(lost ? `Yüklendi: ${lost} oyuncu artık kadroda yok ya da oynayamıyor, boşları doldur` : 'Taktik yüklendi — Kaydet\'e basınca uygulanır', !!lost); viewLineup(); });
   };
   draw();
@@ -960,12 +969,14 @@ async function saveLineup() {
   const lu = ST.lineup; if (lineupIssue(lu)) return toast(lineupIssue(lu), true);
   const roles = {}; Object.entries(lu.roles).forEach(([k, v]) => { if (lu.starters.includes(+k)) roles[k] = v; });
   await api('/club/lineup', { method: 'PUT', body: { formation: lu.formation, starters: lu.starters, roles, commands: lu.commands || [], style: lu.style || 'possession', instructions: Object.fromEntries(Object.entries(lu.instructions || {}).filter(([k]) => lu.starters.includes(+k))) } });
+  if (LP.ti && JSON.stringify(LP.ti) !== LP.tiOrig) { await api('/club/team-instructions', { method: 'PUT', body: LP.ti }); LP.tiOrig = JSON.stringify(LP.ti); }
   LP.orig = lpSnap(lu); toast('Kaydedildi ✔');
 }
 function wireLineup(lu, tac) {
   const V = $('#view'), redo = () => viewLineup();
   V.querySelectorAll('[data-md]').forEach(b => b.onclick = () => { LP.mode = b.dataset.md; LP.sel = null; redo(); });
   V.querySelectorAll('[data-lf]').forEach(b => b.onclick = () => { LP.filt = b.dataset.lf; redo(); });
+  V.querySelectorAll('[data-ti]').forEach(b => b.onclick = () => { const [k, v] = b.dataset.ti.split(':'); LP.ti[k] = +v; redo(); });
   $('#fm').onchange = e => { autoLineup(e.target.value); LP.sel = null; redo(); };
   $('#au').onclick = () => { autoLineup(lu.formation); LP.sel = null; redo(); };
   $('#sv').onclick = () => guard(async () => { await saveLineup(); if (LP.mode === 'tactics' || sqWide()) redo(); });
@@ -1039,7 +1050,7 @@ function viewMatch() {
   $('#view').querySelectorAll('[data-m]').forEach(e => e.onclick = () => openMatch(+e.dataset.m));
 }
 async function openMatch(id) {
-  const m = ST.matches.find(x => x.id === id); $('#view').className = 'mvgrid mm'; document.body.classList.add('mmode'); PL.ptab = 'sum'; PL.full = false; PL.smk = 0; PL.hs = false; PL.rowOpen = null; PL.matchId = id; PL.mine = m; PL.ev = {}; PL.H = {}; PL.gk = ""; PL.half = 1; PL.t = 0; PL.speed = 1; PL.mode = 'live'; PL.mcOpen = false; PL.sxk = 0; PL.lp = {}; PL.trail = []; PL.banner = null; PL.curP = null; PL.sbk = ''; PL.bk = ''; PL.cm = []; PL.stat = null; PL.stat1 = null; PL.pcId = null; PL.ptr = 0; PL.pend = []; PL.pstyle = 'balanced'; PL.sel = null; PL.edit = false; PL.after = false; PL.shown = false; PL.pk = ''; PL.tab = 'mine'; PL.sk = '';
+  const m = ST.matches.find(x => x.id === id); $('#view').className = 'mvgrid mm'; document.body.classList.add('mmode'); PL.ptab = 'sum'; PL.full = false; PL.smk = 0; PL.hs = false; PL.rowOpen = null; PL.team = null; PL.teamDirty = false; PL.matchId = id; PL.mine = m; PL.ev = {}; PL.H = {}; PL.gk = ""; PL.half = 1; PL.t = 0; PL.speed = 1; PL.mode = 'live'; PL.mcOpen = false; PL.sxk = 0; PL.lp = {}; PL.trail = []; PL.banner = null; PL.curP = null; PL.sbk = ''; PL.bk = ''; PL.cm = []; PL.stat = null; PL.stat1 = null; PL.pcId = null; PL.ptr = 0; PL.pend = []; PL.pstyle = 'balanced'; PL.sel = null; PL.edit = false; PL.after = false; PL.shown = false; PL.pk = ''; PL.tab = 'mine'; PL.sk = '';
   const TABS = [['sum', 'Özet'], ['stat', 'İstatistik'], ['pl', 'Oyuncular'], ['ev', 'Olaylar'], ['tk', 'Taktik']];
   $('#view').innerHTML = `<div class="mmh"><button class="sm" id="bk" aria-label="Geri">←</button><div id="sc" class="scb"></div><span class="mut mmn" id="mn"></span><span class="pill" id="st"></span>
   <div class="ctl"><button id="pp" class="sm" aria-label="Oynat/Duraklat">⏸</button><span class="seg"><button class="sm on" data-sp="live" title="Gerçek tempo">Canlı</button><button class="sm" data-sp="fast" title="Oyun kurulumu hızlı, pozisyonlar canlı">Hızlı</button><button class="sm" data-sp="sum" title="Sadece tehlikeli anlar canlı, gerisi çok hızlı">Özet</button></span><button class="sm" id="nx" title="Sonraki pozisyon">⏭</button><button class="sm" id="fin" title="Devre sonuna geç">🏁</button><button class="sm" id="mfs" title="Tam Saha" aria-label="Tam Saha">⛶</button></div></div>
@@ -1691,15 +1702,17 @@ function renderTk() {
   const mine = eh[side], tn = $('#view').querySelector('[data-mt="tk"]'); if (tn) tn.textContent = 'Taktik' + (PL.edit && PL.pend.length ? ' (' + PL.pend.length + ')' : '');
   const pend = PL.pend.map((x, k) => { const o = info[x.out] || {}, i = ST.squad.find(y => y.id === x.in) || {}; return `<div class="row sp" style="min-height:36px"><span>🔁 ${esc(sn(o.name))} → ${esc(sn(i.name))}</span><button class="sm" data-un="${k}">✕</button></div>`; }).join('');
   const STY = { balanced: 'Dengeli', attack: 'Hücum', defend: 'Savunma' };
+  if (!PL.team) { PL.team = { tempo: 0, press: 0, line: 0, passing: 0 }; A('/club/team-instructions').then(x => { PL.team = x; renderTk(); }).catch(() => { }); }
   t.innerHTML = `<div class="card" style="margin:0 0 8px"><div class="row sp"><b>${esc(mine.name)}</b><span class="pill">${esc(mine.formation || '')}</span></div><div class="mut" style="font-size:12px;margin-top:4px">Oyun tarzı: ${STY[PL.pstyle] || 'Dengeli'}${PL.edit ? '' : ' · değişiklikler yalnız devre arasında yapılır'}</div></div>`
-    + (PL.edit ? `<div class="card" style="margin:0"><h2 style="margin:0 0 6px">Devre arası kararları</h2><select id="hs" style="width:100%"><option value="balanced">Dengeli</option><option value="attack">Hücum (+hücum, −savunma)</option><option value="defend">Savunma (+savunma, −hücum)</option></select><div style="margin:8px 0">${pend || '<span class="mut">Değişiklik yok (en fazla 3). Oyuncular sekmesinden çıkacak ve girecek oyuncuyu seç.</span>'}</div><button class="pri" id="hsend" style="width:100%;min-height:44px">Kararları gönder · 2. devreyi oyna</button></div>`
-      : `<div class="mut" style="font-size:12.5px">Devre arasında oyun tarzını ve en fazla 3 oyuncu değişikliğini buradan yönetirsin.</div>`);
+    + (PL.edit ? `${tiCard(PL.team, false).replace('margin:0 0 8px', 'margin:0 0 8px')}<div class="card" style="margin:0"><h2 style="margin:0 0 6px">Devre arası kararları</h2><select id="hs" style="width:100%"><option value="balanced">Dengeli</option><option value="attack">Hücum (+hücum, −savunma)</option><option value="defend">Savunma (+savunma, −hücum)</option></select><div style="margin:8px 0">${pend || '<span class="mut">Değişiklik yok (en fazla 3). Oyuncular sekmesinden çıkacak ve girecek oyuncuyu seç.</span>'}</div><button class="pri" id="hsend" style="width:100%;min-height:44px">Kararları gönder · 2. devreyi oyna</button></div>`
+      : tiCard(PL.team, true) + `<div class="mut" style="font-size:12.5px">Devre arasında oyun tarzını, takım talimatlarını ve en fazla 3 oyuncu değişikliğini buradan yönetirsin.</div>`);
   if (!PL.edit) return;
+  t.querySelectorAll('[data-ti]').forEach(b => b.onclick = () => { const [k, v] = b.dataset.ti.split(':'); PL.team[k] = +v; PL.teamDirty = true; renderTk(); });
   $('#hs').value = PL.pstyle;
   t.querySelectorAll('[data-un]').forEach(bt => bt.onclick = () => { PL.pend.splice(+bt.dataset.un, 1); renderPanel(); });
   $('#hs').onchange = e => { PL.pstyle = e.target.value; renderTk(); };
   $('#hsend').onclick = () => guard(async () => {
-    const id = PL.matchId; await api(`/matches/${id}/halftime`, { method: 'PUT', body: { style: PL.pstyle, subs: PL.pend.map(x => ({ out: x.out, in: x.in })) } });
+    const id = PL.matchId; await api(`/matches/${id}/halftime`, { method: 'PUT', body: { style: PL.pstyle, subs: PL.pend.map(x => ({ out: x.out, in: x.in })), ...(PL.teamDirty ? { team: PL.team } : {}) } });
     PL.edit = false; tutMark('match'); mmTab('sum');
     if (window.FM_OFFLINE) {
       const r = await api('/sp/advance', { method: 'POST' }); await loadAll();

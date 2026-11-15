@@ -103,6 +103,10 @@ TACT = dict(
     instr_up=0.03, instr_down=0.02, instr_cond_cost=3.0,
 )
 
+# Takim talimatlari (tempo, pres, savunma hatti, pas yaklasimi): her ayarin artisi ve bedeli vardir; etki oyuncularin uygun ozelliklerine gore olceklenir
+TEAMI = dict(tempo_att=0.060, tempo_def=0.040, tempo_fat=0.20, press_poss=0.070, press_def=0.030, press_fat=0.25,
+             line_opp=0.040, line_conv=0.100, line_poss=0.040, short_poss=0.060, short_att=0.050, direct_poss=0.070, direct_att=0.050, clamp=0.12)
+
 # Teknik direktor sistemi (belge bolum 13)
 COACH = dict(
     attrs=["tactics", "management", "development", "motivation", "fitness", "discipline"],

@@ -25,8 +25,9 @@ def auto_lineup(players: list[models.Player], formation="4-4-2", banned=()) -> l
     return pick
 
 
-def _tactic_snapshot(lu) -> dict:
-    return {"style": lu.style if lu else "possession", "roles": dict(lu.roles) if lu else {}, "instructions": dict(lu.instructions or {}) if lu else {}}
+def _tactic_snapshot(lu, ti=None) -> dict:
+    return {"style": lu.style if lu else "possession", "roles": dict(lu.roles) if lu else {}, "instructions": dict(lu.instructions or {}) if lu else {},
+            "team": tactics.clean_team({k: getattr(ti, k) for k in tactics.TEAM_KEYS} if ti else {})}
 
 
 def build_setup(db: Session, club: models.Club, starters: list[int] | None = None, formation: str | None = None,
@@ -60,11 +61,12 @@ def build_setup(db: Session, club: models.Club, starters: list[int] | None = Non
             bond_avg = sum(vals) / len(vals)
     ts = TeamSetup(club.id, club.name, formation or "4-4-2", xi, bond_avg, commands or [])
     if club.owner_id is not None:                      # taktik katmani yalniz insan kulupleri icin (yapay zeka notr 1.0)
-        tac = tac or _tactic_snapshot(lu)
+        tac = tac or _tactic_snapshot(lu, db.get(models.TeamInstruction, club.id))
         for d in xi:
             role = tac["roles"].get(str(d["id"])) or tactics.DEFAULT_ROLE[d["position"]]
             d["role_mult"] = tactics.role_mult(tactics.role_fit(d["abilities"], role))
             d["instr_mult"] = tactics.instr_mult(tac["instructions"].get(str(d["id"]), "balanced"), d["position"])
+        ts.ti = tactics.clean_team(tac.get("team")); ts.fx = tactics.team_effects(xi, ts.ti)
         ts.tact = tactics.team_mult(tactics.style_fit(xi, tac["style"]), club.familiarity)
         ments = [d["personality"]["football_mentality"] for d in xi]
         ts.tact = min(config.TACT["total_max"], ts.tact * coach.coach_mult(coach.get_coach(db, club.owner_id), sum(ments) / len(ments)))   # taktik + teknik direktor birlesik tavan
@@ -90,7 +92,7 @@ def lock_match(db: Session, match: models.Match):
     snaps = {}
     for side, club in (("home", home), ("away", away)):
         lu = db.get(models.Lineup, club.id)
-        snaps[side] = _tactic_snapshot(lu)
+        snaps[side] = _tactic_snapshot(lu, db.get(models.TeamInstruction, club.id) if club.owner_id is not None else None)
         if club.owner_id is not None:                   # taktik degistiyse asinalik duser (stil x0.70, diziliş x0.90)
             _ts, _ = build_setup(db, club, tac=snaps[side])
             tactics.apply_lock(club, _ts.formation, snaps[side]["style"])
@@ -135,7 +137,9 @@ def _apply_halftime(db, club: models.Club, snap: dict, ht: dict):
         o, i = sub["out"], sub["in"]
         if o in starters and o not in gone and i in by_id and i not in starters and by_id[i].injured_matches == 0 and i not in bans:
             starters[starters.index(o)] = i
-    return build_setup(db, club, starters, formation, snap["commands"], snap.get("tac"))
+    tac = snap.get("tac")
+    if tac is not None and ht.get("team") is not None: tac = {**tac, "team": tactics.clean_team(ht["team"])}      # devre arasi talimat degisikligi
+    return build_setup(db, club, starters, formation, snap["commands"], tac)
 
 
 def run_half2(db: Session, match: models.Match) -> dict:
@@ -227,6 +231,10 @@ def _after_match(db, match, home, away, hx, ax):
             if p.injured_matches > 0:
                 p.injured_matches -= 1
             delta = F["play"] if p.id in played else 0.0
+            if p.id in played and club.owner_id is not None:      # tempo/pres yorgunlugu
+                tm = ((match.state.get("home" if club.id == match.home_id else "away", {}).get("tac") or {}).get("team")) or {}
+                fat = tactics.team_effects([{"position": "MID", "abilities": {}}], tm)["fat"]
+                delta *= fat
             if p.id in played and club.owner_id is not None:
                 ins = (match.state.get("home" if club.id == match.home_id else "away", {}).get("tac") or {}).get("instructions", {}).get(str(p.id))
                 if ins in ("attack", "press"): delta -= config.TACT["instr_cond_cost"]

@@ -514,3 +514,13 @@ class TacticProfile(Base):
     name: Mapped[str] = mapped_column(String(24))
     data: Mapped[dict] = mapped_column(JSON, default=dict)
     __table_args__ = (UniqueConstraint("club_id", "slot", name="uq_tactic_profile_slot"),)
+
+
+class TeamInstruction(Base):
+    """Takim talimatlari (-1/0/+1): tempo, pres, savunma hatti, pas yaklasimi (bkz. tactics.team_effects)."""
+    __tablename__ = "team_instructions"
+    club_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tempo: Mapped[int] = mapped_column(Integer, default=0)
+    press: Mapped[int] = mapped_column(Integer, default=0)
+    line: Mapped[int] = mapped_column(Integer, default=0)
+    passing: Mapped[int] = mapped_column(Integer, default=0)

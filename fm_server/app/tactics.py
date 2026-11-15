@@ -76,3 +76,36 @@ def apply_lock(club, formation: str, style: str):
 
 def gain_familiarity(club):
     club.familiarity = min(100.0, club.familiarity + (100.0 - club.familiarity) * T["fam_rate"])
+
+
+# ---- Takim talimatlari: -1 / 0 / +1 ----
+TEAM_KEYS = ("tempo", "press", "line", "passing")        # tempo: dusuk..yuksek; press: dusuk..yuksek; line: derin..yuksek; passing: kisa..direkt
+NEUTRAL_FX = {"poss": 1.0, "att": 1.0, "de": 1.0, "opp_att": 1.0, "conv_opp": 1.0, "fat": 1.0}
+
+
+def clean_team(ti) -> dict:
+    ti = ti or {}
+    return {k: max(-1, min(1, int(ti.get(k, 0) or 0))) for k in TEAM_KEYS}
+
+
+def _fit(players: list, keys, positions=None) -> float:
+    ps = [p for p in players if p["position"] != "GK" and (positions is None or p["position"] in positions)] or players
+    v = sum(p["abilities"].get(k, 10) for p in ps for k in keys) / (len(ps) * len(keys))
+    return max(0.6, min(1.4, 0.5 + v / 20.0))
+
+
+def team_effects(players: list, ti) -> dict:
+    """Takim talimatlarinin carpanlari. Hepsi notr ise {1.0...} doner (eski sonuclar degismez)."""
+    ti = clean_team(ti); C = config.TEAMI
+    fx = dict(NEUTRAL_FX)
+    if not any(ti.values()): return fx
+    t, p, l, s = ti["tempo"], ti["press"], ti["line"], ti["passing"]
+    if t: fx["att"] *= 1 + C["tempo_att"] * t * _fit(players, ("pace", "stamina")); fx["de"] *= 1 - C["tempo_def"] * t; fx["fat"] *= 1 + C["tempo_fat"] * t
+    if p: fx["poss"] *= 1 + C["press_poss"] * p * _fit(players, ("stamina", "teamwork")); fx["de"] *= 1 - C["press_def"] * p; fx["fat"] *= 1 + C["press_fat"] * p
+    if l:
+        fd = _fit(players, ("pace", "positioning"), ("DEF",))
+        fx["opp_att"] *= 1 - C["line_opp"] * l * fd; fx["conv_opp"] *= 1 + C["line_conv"] * l * (2 - fd); fx["poss"] *= 1 + C["line_poss"] * l
+    if s < 0: fx["poss"] *= 1 + C["short_poss"] * -s * _fit(players, ("passing", "ball_control")); fx["att"] *= 1 - C["short_att"] * -s
+    if s > 0: fx["poss"] *= 1 - C["direct_poss"] * s; fx["att"] *= 1 + C["direct_att"] * s * _fit(players, ("heading", "strength"), ("ATT", "MID"))
+    lo, hi = 1 - C["clamp"], 1 + C["clamp"]
+    return {k: (max(lo, min(hi, v)) if k != "fat" else v) for k, v in fx.items()}

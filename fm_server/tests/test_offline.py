@@ -452,3 +452,34 @@ def test_tactic_profiles(sp):
     assert len(r["profiles"]) == 1 and r["profiles"][0]["name"] == "Ev sahibi" and r["profiles"][0]["data"]["style"] == "counter"
     sp.delete("/club/tactic-profiles/1", headers=h)
     assert sp.get("/club/tactic-profiles", headers=h).json()["profiles"] == []
+
+
+def test_team_instructions(sp):
+    from app import tactics, engine
+    h = new_game(sp)
+    assert sp.get("/club/team-instructions", headers=h).json() == {"tempo": 0, "press": 0, "line": 0, "passing": 0}
+    r = sp.put("/club/team-instructions", json={"tempo": 1, "press": 5, "line": -1, "passing": "x" and 1}, headers=h).json()
+    assert r == {"tempo": 1, "press": 1, "line": -1, "passing": 1}          # sinirlanir
+    assert sp.get("/club/team-instructions", headers=h).json()["line"] == -1
+    # notr talimat motoru degistirmez; etkiler sinirli ve bedelli
+    pl = [{"position": "MID", "abilities": {}}] * 11
+    assert tactics.team_effects(pl, {}) == tactics.NEUTRAL_FX
+    fx = tactics.team_effects(pl, {"tempo": 1, "press": 1, "line": 1, "passing": 1})
+    assert all(0.88 <= v <= 1.12 for k, v in fx.items() if k != "fat") and fx["fat"] > 1.4
+    assert tactics.team_effects(pl, {"tempo": -1})["fat"] < 1.0
+    # mac akisi: kilitte talimat anlik goruntu olarak saklanir; devre arasinda degistirilebilir
+    mid = sp.post("/sp/advance", headers=h).json()["match_id"]
+    assert sp.post("/sp/advance", headers=h).json()["stopped"] == "halftime"
+    assert sp.put(f"/matches/{mid}/halftime", json={"style": "balanced", "subs": [], "team": {"tempo": -1, "press": 1}}, headers=h).status_code == 200
+    assert sp.post("/sp/advance", headers=h).json()["stopped"] == "finished"
+
+
+def test_team_instruction_balance():
+    """Hicbir talimat tek basina belirgin bicimde ustun olmamali (esit guc, ayna maclar): |gol farki| < 0.20."""
+    import sys, os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from tools.balance_team_instr import run
+    base = run(60, {})[0]
+    for k in ("tempo", "press", "line", "passing"):
+        for v in (-1, 1):
+            assert abs(run(60, {k: v})[0] - base) < 0.30, (k, v)

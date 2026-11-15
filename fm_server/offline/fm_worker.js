@@ -15,7 +15,7 @@ async function init() {
   for (const f of manifest.wheels) {
     py.FS.writeFile('/tmp/' + f, new Uint8Array(await (await fetch('bundle/wheels/' + f)).arrayBuffer()));
   }
-  py.FS.writeFile('/tmp/app.zip', new Uint8Array(await (await fetch('bundle/app.zip?v=20261114db', { cache: 'reload' })).arrayBuffer()));
+  py.FS.writeFile('/tmp/app.zip', new Uint8Array(await (await fetch('bundle/app.zip?v=20261114eb', { cache: 'reload' })).arrayBuffer()));
   prog(70, 'Kayıt dosyası okunuyor');
   py.FS.mkdirTree('/data');
   py.FS.mount(py.FS.filesystems.IDBFS, {}, '/data');

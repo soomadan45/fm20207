@@ -284,6 +284,23 @@ def get_lineup(user: models.User = Depends(current_user), db: Session = Depends(
             "style": lu.style, "instructions": lu.instructions}
 
 
+@app.get("/club/team-instructions")
+def get_team_instructions(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); r = db.get(models.TeamInstruction, c.id)
+    return tactics.clean_team({k: getattr(r, k) for k in tactics.TEAM_KEYS} if r else {})
+
+
+@app.put("/club/team-instructions")
+def put_team_instructions(body: dict, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); ti = tactics.clean_team(body)
+    r = db.get(models.TeamInstruction, c.id)
+    if r:
+        for k, v in ti.items(): setattr(r, k, v)
+    else: db.add(models.TeamInstruction(club_id=c.id, **ti))
+    db.commit()
+    return ti
+
+
 PROFILE_SLOTS = 3
 
 
@@ -408,6 +425,7 @@ class HalftimeIn(BaseModel):
     style: str = "balanced"
     formation: str | None = None
     subs: list[dict] = []
+    team: dict | None = None
 
 
 def admin_only(x_admin_key: str = Header(default="")):
@@ -431,7 +449,7 @@ def put_halftime(match_id: int, body: HalftimeIn, user: models.User = Depends(cu
         raise HTTPException(422, "max_3_subs")
     side = "home" if c.id == m.home_id else "away"
     ht = dict(m.halftime or {})
-    ht[side] = {"style": body.style, "formation": body.formation, "subs": body.subs}
+    ht[side] = {"style": body.style, "formation": body.formation, "subs": body.subs, **({"team": tactics.clean_team(body.team)} if body.team is not None else {})}
     m.halftime = ht
     db.commit()
     return {"ok": True}
