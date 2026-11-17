@@ -107,9 +107,33 @@ def test_full_season_rollover(small):
         assert len(n_end) == 1
         pl = n_end[0]["payload"]
         assert pl["pos"] >= 1 and pl["n"] == 10 and pl["champion"] and pl["won"] + pl["drawn"] + pl["lost"] > 0
+        d = small.get(f"/league/{lg.id}/stats", headers=h).json()          # sezon arsivi: bitmis sezon 1 sampiyonu + secilebilir sezonlar
+        assert d["season"] == 2 and d["current_season"] == 2 and 1 in d["seasons"] and d["history"] and d["history"][0]["season"] == 1 and d["history"][0]["champion"]
+        d1 = small.get(f"/league/{lg.id}/stats?season=1", headers=h).json()
+        assert d1["season"] == 1 and d1["matches"] > 0
         print("sezon suresi (sim):", round(time.time() - t0, 1), "sn")
 
 
 def test_unauthorised_tick(small):
     assert small.post("/admin/tick").status_code == 403
     assert small.post("/admin/tick", headers=ADMIN).status_code == 200
+
+
+def test_online_league_stats_ratings_and_history(small):
+    """Online: AI maclarinda da oyuncu puani/macin adami/topla oynama tutulur; sezon sonunda arsiv + sampiyon gecmisi."""
+    h, info = user_club(small)
+    lid = info["league_id"]
+    with SessionLocal() as db:
+        lg = db.get(models.League, lid)
+        scheduler.tick(db, lg.season_start + timedelta(days=9))
+    d = small.get(f"/league/{lid}/stats", headers=h).json()
+    assert d["matches"] > 5
+    assert d["players"]["rating"] and all(1.0 <= x["value"] <= 10.0 for x in d["players"]["rating"])
+    assert d["players"]["motm"] and sum(x["value"] for x in d["players"]["motm"]) <= d["matches"]
+    assert d["teams"]["possession"] and all(20 <= x["value"] <= 80 for x in d["teams"]["possession"])
+    assert abs(sum(x["value"] for x in d["teams"]["possession"]) / len(d["teams"]["possession"]) - 50) < 1.0
+    assert d["teams"]["shots"][0]["shots"] >= d["teams"]["shots"][0]["sot"] >= 0
+    with SessionLocal() as db:       # AI oyuncularinin puani tutuldu (insan olmayan kulup)
+        ai = db.scalar(select(models.Club.id).where(models.Club.league_id == lid, models.Club.owner_id.is_(None)))
+        assert db.scalar(select(models.PlayerMatchRating.id).where(models.PlayerMatchRating.club_id == ai)) is not None
+    assert d["history"] == [] and d["seasons"] == [1]

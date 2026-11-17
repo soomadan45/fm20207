@@ -1,6 +1,8 @@
 # FM 2027 Online - sunucu (Asama 1 / M1)
 
-Kurulum (Python 3.11+):
+Hizli baslangic: Windows'ta `baslat.bat`, Mac/Linux'ta `./baslat.sh` (kurulum + sunucu + zamanlayici + tarayici). Tarayicida http://127.0.0.1:8000
+
+Elle kurulum (Python 3.11+):
 
     python -m venv .venv
     .venv\Scripts\activate        (Windows)   |   source .venv/bin/activate (Mac/Linux)

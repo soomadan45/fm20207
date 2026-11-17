@@ -108,7 +108,7 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
     # hakem ve disiplin (belge: Hakem, Disiplin ve Futbol Kurallari): ayri rastgele akis kullanir; ref=None ise hic calismaz (eski sonuclar ayni)
     prior = prior or {}
     yel = {int(k): v for k, v in (prior.get("yellows") or {}).items()}
-    reds = list(prior.get("reds") or []); direct = list(prior.get("direct") or [])
+    reds = list(prior.get("reds") or []); direct = list(prior.get("direct") or []); injd = list(prior.get("injured") or [])
     rm = {"home": 0.9 ** len([p for p in home.players if p["id"] in reds]), "away": 0.9 ** len([p for p in away.players if p["id"] in reds])}
     for i in range(n):
         minute = (0 if half == 1 else 45) + int((i + 0.5) * 3)
@@ -166,6 +166,12 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
                     f = dr.choices(pool, weights=[(1.6 if p["position"] in ("DEF", "MID") else 0.8) * (1.4 - 0.04 * p["personality"].get("football_mentality", 10)) for p in pool])[0]
                     dev.append({"type": "foul", "side": fs, "player": pn(f)})
                     r1 = dr.random(); book(f, fs, r1 < 0.025 * ks, r1 < (0.025 + 0.28) * ks)
+            ir = random.Random(seed * 551 + half * 23 + i)          # mac ici sakatlik: ayri RNG, sonucu etkilemez; yalniz inj_p > 0 olan (insan kulubu) oyuncular
+            for s_ in ("home", "away"):
+                for p in teams[s_].players:
+                    ip = p.get("inj_p", 0.0)
+                    if ip > 0 and p["id"] not in reds and p["id"] not in injd and ir.random() < ip:
+                        injd.append(p["id"]); dev.append({"type": "injury", "side": s_, "player": pn(p)})
         if outcome == "goal" and not pen:                       # ayri RNG: sonucu etkilemez
             ar = random.Random(seed * 131 + half * 17 + i)
             if ar.random() < 0.8:
@@ -190,7 +196,7 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
         phases.append({"i": i, "minute": minute, "possession": att_s, "outcome": outcome,
                        "player": {"id": scorer["id"], "name": scorer["name"]} if scorer else None, "assist": assist,
                        "score": [hs, as_], "keyframes": keyframes, **({"disc": dev, "penalty": pen} if ref is not None else {}), **({"acts": acts, "rt": rt} if not light else {})})
-    return {**({"referee": ref, "discipline": {"yellows": yel, "reds": reds, "direct": direct}} if ref is not None else {}),"half": half, "seed": seed, "duration_s": E["half_seconds"], "pitch": [PITCH_W, PITCH_H],
+    return {**({"referee": ref, "discipline": {"yellows": yel, "reds": reds, "direct": direct, "injured": injd}} if ref is not None else {}),"half": half, "seed": seed, "duration_s": E["half_seconds"], "pitch": [PITCH_W, PITCH_H],
             "home": {"id": home.club_id, "name": home.name, "formation": home.formation, "players": _roster(home)},
             "away": {"id": away.club_id, "name": away.name, "formation": away.formation, "players": _roster(away)},
             "phases": phases, "score_after": [hs, as_], "rating": {"base": rating.BASE, "e": rating.POS_E, "k": rating.POS_K, "end": rating.END}}

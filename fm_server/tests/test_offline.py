@@ -483,3 +483,153 @@ def test_team_instruction_balance():
     for k in ("tempo", "press", "line", "passing"):
         for v in (-1, 1):
             assert abs(run(60, {k: v})[0] - base) < 0.30, (k, v)
+
+
+def test_in_match_injury(sp):
+    """Macta sakatlik olayi uretilir (insan kulubu), isaretlenir ve mac sonunda oyuncu gercekten sakat kalir; notr risk 0 ise olay yoktur."""
+    from app import engine, discipline
+    from app.engine import TeamSetup
+    def team(cid, inj):
+        pl = [{"id": cid * 100 + k, "name": f"P{cid}{k}", "position": ("GK" if k == 0 else "DEF" if k < 5 else "MID" if k < 9 else "ATT"),
+               "abilities": __import__("collections").defaultdict(lambda: 12), "personality": {"football_mentality": 10}, "traits": [], "condition": 100.0, "inj_p": inj} for k in range(11)]
+        return TeamSetup(cid, f"T{cid}", "4-4-2", pl, 0.0, [])
+    ref = discipline.referee(5)
+    ev0 = engine.play_half(team(1, 0.0), team(2, 0.0), 1, 5, ref=ref)
+    assert ev0["discipline"]["injured"] == [] and not any(d["type"] == "injury" for p in ev0["phases"] for d in p["disc"])
+    ev = engine.play_half(team(1, 0.02), team(2, 0.02), 1, 5, ref=ref)
+    inj = [d for p in ev["phases"] for d in p["disc"] if d["type"] == "injury"]
+    assert inj and sorted(d["player"]["id"] for d in inj) == sorted(ev["discipline"]["injured"])
+    assert [p["score"] for p in ev["phases"]] == [p["score"] for p in ev0["phases"]]      # sonucu etkilemez
+
+
+def test_finance_ledger(sp):
+    """Her kasa hareketi deftere kategorili yazilir: defter toplami bakiye degisimine esit, gelir/gider kalemleri var, tahmin gercek veriden."""
+    h = new_game(sp)
+    b0 = sp.get("/club/finance", headers=h).json()["balance"]
+    for _ in range(6):
+        r = sp.post("/sp/advance", headers=h).json()
+        if r.get("stopped") == "halftime":
+            sp.post("/sp/advance", headers=h)
+    rep = sp.get("/club/finance/report", headers=h).json()
+    b1 = sp.get("/club/finance", headers=h).json()["balance"]
+    ks = {c["k"]: c for c in rep["cats"]}
+    assert {"tv", "sponsor", "wages"} <= set(ks), ks.keys()
+    assert abs(rep["net"] - (b1 - b0)) < 0.5 or "start" in ks, (rep["net"], b1 - b0)
+    assert abs(rep["income"] - rep["expense"] - (b1 - b0)) < 1.0 or "start" in ks
+    assert rep["series"] and abs(rep["series"][-1]["b"] - b1) < 0.5
+    assert rep["forecast"] is None or rep["forecast"]["left"] >= 0
+    assert rep["period"] and rep["currency"]
+
+
+def test_training_intensity_and_history(sp):
+    """Antrenman yuku kaydedilir, raporda gorunur; sezon sonu gelisim gecmisi insan kulubu icin yazilir ve yuk gelisim carpanini etkiler."""
+    from app import development, config
+    h = new_game(sp)
+    assert sp.put("/club/training/intensity", json={"intensity": "heavy"}, headers=h).json()["intensity"] == "heavy"
+    assert sp.put("/club/training/intensity", json={"intensity": "x"}, headers=h).status_code == 422
+    r = sp.get("/club/training/report", headers=h).json()
+    assert r["intensity"] == "heavy" and r["squad"] and r["history"] == [] and set(r["effects"]) == {"light", "normal", "heavy"}
+    assert config.TRAIN["heavy"]["dev"] > 1 > config.TRAIN["light"]["dev"] and config.TRAIN["heavy"]["inj"] > 1 > config.TRAIN["light"]["inj"] and config.TRAIN["heavy"]["rec"] < 0 < config.TRAIN["light"]["rec"]
+    from app.db import SessionLocal
+    from app import models
+    with SessionLocal() as db:
+        cl = db.scalar(__import__("sqlalchemy").select(models.Club).where(models.Club.owner_id.is_not(None)))
+        development.run_season_development(db, [cl], 1); db.commit()
+    r = sp.get("/club/training/report", headers=h).json()
+    assert r["history"] and r["history"][0]["season"] == 1 and len(r["history"][0]["players"]) >= 16
+    assert all({"before", "after", "delta", "top"} <= set(x) for x in r["history"][0]["players"])
+
+
+def test_finance_period_filter(sp):
+    """Finans donem filtresi: gecerli sezon verilir, gecersiz sezon mevcut sezona duser; gecmis sezonda tahmin yok."""
+    h = new_game(sp)
+    r = sp.get("/club/finance/report", headers=h).json()
+    assert r["current_season"] in r["seasons"] and r["period"].startswith(str(r["current_season"]))
+    r2 = sp.get("/club/finance/report?season=999", headers=h).json()
+    assert r2["period"] == r["period"]
+
+
+def test_sponsor_deals(sp):
+    """Sponsor secimi: teklifler listelenir, kabul tek sefer, sonraki maclarda defterde sponsor geliri sozlesme carpaniyla yazilir."""
+    h = new_game(sp)
+    s0 = sp.get("/club/sponsor", headers=h).json()
+    assert s0["current"] is None and {o["kind"] for o in s0["offers"]} == {"fixed", "perf", "long"}
+    s1 = sp.post("/club/sponsor/accept", json={"kind": "fixed"}, headers=h).json()
+    assert s1["current"]["kind"] == "fixed" and s1["offers"] == []
+    assert sp.post("/club/sponsor/accept", json={"kind": "perf"}, headers=h).status_code == 409
+    assert sp.post("/club/sponsor/accept", json={"kind": "x"}, headers=h).status_code == 422
+    for _ in range(3):
+        r = sp.post("/sp/advance", headers=h).json()
+    s2 = sp.get("/club/sponsor", headers=h).json()
+    rep = sp.get("/club/finance/report", headers=h).json()
+    sp_in = {c["k"]: c for c in rep["cats"]}.get("sponsor", {"in": 0})["in"]
+    assert abs(s2["earned_season"] - sp_in) < 0.6
+    if s2["earned_season"] > 0:       # sabit: her mac ayni tutar -> toplam pay katidir
+        pm = s1["current"]["per_match"]; k = s2["earned_season"] / pm
+        assert abs(k - round(k)) < 0.15, (k,)
+
+
+def test_area_pyramid_and_claim(tmp_path, monkeypatch):
+    """Tam piramitte cografi grup adlari; secilen bolge grubuna kulup verilir."""
+    from app import league as lgm, config as cfg
+    assert lgm.area_name("TR", 1, 1) == "Süper Lig"
+    assert lgm.area_name("TR", 4, 3) == "4. Lig · Ege"
+    assert lgm.area_name("TR", 3, 2) == "3. Lig · Güneybatı"
+    assert len(lgm.area_list("TR")) == 8 and len(lgm.area_list("EN")) == 8
+    monkeypatch.setattr(cfg, "PYRAMID_LEVELS", [1, 2, 4])
+    assert lgm.area_name("TR", 3, 1) == "Turkiye Lig 3.1" and lgm.area_list("TR") == []
+
+
+def test_claim_in_chosen_area(sp):
+    """Tam piramitte secilen bolge (Ege = 3) grubundan kulup verilir."""
+    r = sp.post("/sp/new", json={"club_name": "Ege FK", "region": "TR", "area": 3})
+    assert r.status_code == 201, r.text
+    assert sp.get("/regions/areas").json()["TR"][2] == "Ege"
+    with SessionLocal() as db:
+        c = db.scalar(select(models.Club).where(models.Club.owner_id.is_not(None)))
+        lg = db.get(models.League, c.league_id)
+        assert (lg.level, lg.number) == (4, 3) and lg.name == "4. Lig · Ege"
+
+
+def test_facility_levels_and_staff_caps(sp):
+    """Tesisler 10 seviye; 1-5 etkisi eski degerle ayni; kurmay kalite tavani tesis seviyesiyle yukselir."""
+    from app import infra, config as cfg
+    assert infra.MAXLV == 10 and cfg.DEV["academy_max"] == 10
+    assert [infra.eff(l) for l in range(1, 6)] == [0, 1, 2, 3, 4] and infra.eff(10) < 7 and infra.eff(10) > infra.eff(5)
+    caps = [infra.staff_cap(l) for l in range(1, 11)]
+    assert caps == sorted(caps) and caps[0] == 9 and caps[-1] == 20
+    h = new_game(sp)
+    v = sp.get("/club/infra", headers=h).json()
+    assert v["caps"]["physio"] == 9 and all(f["max"] == 10 for f in v["facilities"])
+    assert max(c["quality"] for c in v["candidates"]["physio"]) <= 9
+    with SessionLocal() as db:
+        c = db.scalar(select(models.Club).where(models.Club.owner_id.is_not(None))); c.balance = 1e6
+        r = infra.ensure(db, c); r.medical = 10; db.commit()
+    v = sp.get("/club/infra", headers=h).json()
+    assert v["caps"]["physio"] == 20 and v["caps"]["assistant"] == 9
+    assert max(c["quality"] for c in v["candidates"]["physio"]) > 9
+    for _ in range(9): assert sp.post("/club/infra/training/upgrade", headers=h).status_code == 200
+    assert sp.post("/club/infra/training/upgrade", headers=h).json()["detail"] == "facility_max"
+
+
+def test_league_stats(sp):
+    """Tum lig maclarindan (AI dahil) gol/asist/kurtaris/kart istatistigi ve ev-deplasman ozeti tutarli."""
+    h = new_game(sp)
+    for _ in range(14): sp.post("/sp/advance", headers=h)
+    lid = sp.get("/club", headers=h).json()["league_id"]
+    d = sp.get(f"/league/{lid}/stats", headers=h).json()
+    st = sp.get(f"/league/{lid}/standings", headers=h).json()["table"]
+    tot_goals = sum(r["gf"] for r in st)
+    assert d["matches"] > 20
+    assert d["summary"]["home_goals"] + d["summary"]["away_goals"] == tot_goals
+    assert d["summary"]["home_wins"] + d["summary"]["draws"] + d["summary"]["away_wins"] == d["matches"]
+    with SessionLocal() as db:
+        ls = db.scalars(select(models.LeagueStat).where(models.LeagueStat.league_id == lid)).all()
+        assert sum(r.goals for r in ls) == tot_goals                  # her gol bir oyuncuya yazildi (AI kulupleri dahil)
+        assert any(r.club_id != db.scalar(select(models.Club.id).where(models.Club.owner_id.is_not(None))) for r in ls)
+    g = d["players"]["goals"]
+    assert g and g == sorted(g, key=lambda x: -x["value"])
+    assert d["players"]["saves"] and all(x["pos"] == "GK" for x in d["players"]["saves"])
+    assert d["teams"]["home"] and sum(t["played"] for t in d["teams"]["home"]) == d["matches"]
+    assert sum(t["won"] for t in d["teams"]["home"]) == d["summary"]["home_wins"]
+    assert sum(t["won"] for t in d["teams"]["away"]) == d["summary"]["away_wins"]

@@ -2,7 +2,7 @@
 import math, statistics
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
-from . import config, models, infra, club_life
+from . import config, models, infra, club_life, finance
 from .generator import FOCUS, GK_ATTRS
 
 
@@ -70,7 +70,15 @@ def init_club_finances(db: Session, club: models.Club, level: int, season: int =
         p.wage = wage_for(p); p.contract_until = season + 1; p.joined_season = season
     f = level_factor(level)
     typical_surplus = (E["tv_season"] + E["gate_season"] + E["sponsor_season"]) * f - E["upkeep_season"] * f - sum(p.wage for p in club.players)
-    club.balance = max(0.0, typical_surplus) * E["start_balance_seasons"]
+    with finance.tag("start"): club.balance = max(0.0, typical_surplus) * E["start_balance_seasons"]
+
+
+def active_deal(db: Session, club: models.Club):
+    lg = db.get(models.League, club.league_id)
+    for d in db.scalars(select(models.SponsorDeal).where(models.SponsorDeal.club_id == club.id).order_by(models.SponsorDeal.id.desc())).all():
+        if lg and d.season_from <= lg.season < d.season_from + d.seasons:
+            return d
+    return None
 
 
 def settle_match(db: Session, match: models.Match, club: models.Club, is_home: bool, level: int, points: int, played: int):
@@ -80,13 +88,23 @@ def settle_match(db: Session, match: models.Match, club: models.Club, is_home: b
         return
     E = config.ECON; n = config.LEAGUE_SIZE * 2 - 2; f = level_factor(level)
     inf = infra.get(db, club)
-    income = (E["tv_season"] + E["sponsor_season"] * (0.85 + 0.30 * (points / max(1, 3 * played)))) * f / n
-    if is_home:
-        income += E["gate_season"] * f * 2 / n * (0.8 + 0.4 * (points / max(1, 3 * played))) * infra.gate_mult(inf) * club_life.gate_factor(club_life.meta(db, club))   # sezonda ~17 ic saha: ic sahada 2/n
+    sf = 0.85 + 0.30 * (points / max(1, 3 * played)); pf = 0.8 + 0.4 * (points / max(1, 3 * played))
+    tv = E["tv_season"] * f / n; spons = E["sponsor_season"] * sf * f / n
+    deal = active_deal(db, club)
+    if deal:
+        base = E["sponsor_season"] * f / n; won = (match.home_goals > match.away_goals) if is_home else (match.away_goals > match.home_goals)
+        spons = base * deal.fixed + (base * deal.win if won else 0.0)
+    gate = E["gate_season"] * f * 2 / n * pf * infra.gate_mult(inf) * club_life.gate_factor(club_life.meta(db, club)) if is_home else 0.0   # sezonda ~17 ic saha: ic sahada 2/n
+    income = tv + spons + gate
     bill = season_wage_bill(db, club.id)
     tax = wage_tax(bill, league_median_bill(db, club.league_id))
-    expense = (bill + tax + E["upkeep_season"] * f + config.DEV["academy_upkeep"] * club.academy_level + infra.season_cost(inf, sum(s.wage for s in db.scalars(select(models.Staff).where(models.Staff.club_id == club.id)).all()))) / n
-    club.balance += income - expense
+    staff_w = sum(s.wage for s in db.scalars(select(models.Staff).where(models.Staff.club_id == club.id)).all())
+    parts = {"wages": bill / n, "tax": tax / n, "upkeep": E["upkeep_season"] * f / n, "academy": config.DEV["academy_upkeep"] * club.academy_level / n, "staff": infra.season_cost(inf, staff_w) / n}
+    expense = sum(parts.values())
+    for k, v in (("tv", tv), ("sponsor", spons), ("gate", gate)):
+        with finance.tag(k): club.balance += v
+    for k, v in parts.items():
+        with finance.tag(k): club.balance -= v
     return {"income": income, "expense": expense, "tax": tax / n}
 
 

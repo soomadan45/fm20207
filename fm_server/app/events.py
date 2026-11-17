@@ -8,6 +8,7 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from . import config, models, economy, infra, club_life
+from . import finance
 
 EXPIRE_DAYS = 10
 MIN_GAP_DAYS = 4
@@ -119,6 +120,7 @@ def _disc_check(c, rng):
     p = rng.choice(cand); return 2 + (1 if p.id in c.xi else 0), {"pid": p.id, "name": p.name}
 
 
+@finance.cat("event")
 def _disc_res(c, pr, ch, rng):
     p = c.pid.get(pr["pid"])
     if not p: return "Oyuncu artık kulüpte değil.", None
@@ -136,6 +138,7 @@ def _sponsor_check(c, rng):
     return 1.5 + (2.5 if c.club.balance < 1500 else 0), {}
 
 
+@finance.cat("sponsor")
 def _sponsor_res(c, pr, ch, rng):
     if ch == "search":
         c.club.balance -= 80
@@ -148,12 +151,14 @@ def _invest_check(c, rng):
     return 1 + (3 if c.club.balance < 1200 else 0), {}
 
 
+@finance.cat("event")
 def _invest_res(c, pr, ch, rng):
     if ch == "accept":
         c.club.balance += 900; return "Yatırımcıdan 900 aldın. Karşılığında yakında yönetim bir talepte bulunacak.", ("investor_demand", 14, {})
     return "Teklifi reddettin; bağımsızlığını korudun.", None
 
 
+@finance.cat("event")
 def _demand_res(c, pr, ch, rng):
     if ch == "pay":
         c.club.balance -= 400; return "Yatırımcının beklentisini karşıladın: -400.", None
@@ -165,6 +170,7 @@ def _exp_check(c, rng):
     return 2, {}
 
 
+@finance.cat("event")
 def _exp_res(c, pr, ch, rng):
     if ch == "reserve": c.club.balance -= 250; return "Gider nakit rezervinden karşılandı: -250.", None
     c.club.balance -= 80; return "Ödeme ertelendi (-80 şimdi); gecikme faizi ile birkaç hafta sonra daha büyük bir ödeme gelecek.", ("late_cost", 21, {"amount": 450, "why": "Ertelenen işletme gideri"})
@@ -174,12 +180,14 @@ def _stad_check(c, rng):
     return 1 + 0.4 * infra.get(c.db, c.club).stadium, {}
 
 
+@finance.cat("event")
 def _stad_res(c, pr, ch, rng):
     if ch == "repair": c.club.balance -= 300; return "Acil tamir yapıldı: -300.", None
     if rng.random() < 0.6: return "Sorun kendiliğinden büyümedi; şimdilik masraf yok.", None
     return "Erteleme risk getirdi: tribün sorunu büyüdü.", ("late_cost", 14, {"amount": 700, "why": "Büyüyen stadyum arızası"})
 
 
+@finance.cat("event")
 def _late_res(c, pr, ch, rng):
     c.club.balance -= pr["amount"]; return f"{pr['why']} ödendi: -{pr['amount']}.", None
 
@@ -188,6 +196,7 @@ def _wave_check(c, rng):
     return (2 + len(c.injured)) if len(c.injured) >= 3 else None, {"n": len(c.injured)}
 
 
+@finance.cat("event")
 def _wave_res(c, pr, ch, rng):
     if ch == "camp":
         c.club.balance -= 100
@@ -206,6 +215,7 @@ def _nat_check(c, rng):
     p = rng.choice(cand); return 2, {"pid": p.id, "name": p.name}
 
 
+@finance.cat("event")
 def _nat_res(c, pr, ch, rng):
     p = c.pid.get(pr["pid"])
     if not p: return "Oyuncu artık kulüpte değil.", None
@@ -223,6 +233,7 @@ def _offer_check(c, rng):
     return 2, {"pid": p.id, "name": p.name, "offer": round(_val(p) * 1.25, 1)}
 
 
+@finance.cat("event")
 def _offer_res(c, pr, ch, rng):
     p = c.pid.get(pr["pid"])
     if not p: return "Oyuncu artık kulüpte değil.", None
@@ -241,6 +252,7 @@ def _camp_check(c, rng):
     return 1.2, {}
 
 
+@finance.cat("event")
 def _camp_res(c, pr, ch, rng):
     if ch == "go":
         c.club.balance -= 200; c.club.familiarity = min(100.0, c.club.familiarity + 8)
@@ -289,6 +301,7 @@ def _protest_check(c, rng):
     return None
 
 
+@finance.cat("event")
 def _protest_res(c, pr, ch, rng):
     m = c.meta
     if ch == "meet":
@@ -308,6 +321,7 @@ def _derby_check(c, rng):
     return None
 
 
+@finance.cat("event")
 def _derby_res(c, pr, ch, rng):
     m = c.meta
     if ch == "motivate":
@@ -322,6 +336,7 @@ def _derby_res(c, pr, ch, rng):
 def _anniv_check(c, rng): return 1.0, {}
 
 
+@finance.cat("event")
 def _anniv_res(c, pr, ch, rng):
     if ch == "celebrate":
         c.club.balance -= 150; c.meta.fan_sat = club_life.clamp(c.meta.fan_sat + 6); c.meta.fan_loyalty = club_life.clamp(c.meta.fan_loyalty + 2)

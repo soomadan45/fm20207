@@ -4,6 +4,7 @@ import random
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from . import models, economy, market, coach, config, club_life
+from . import finance
 
 LOAN_RATE = 0.08            # tek seferlik faiz
 LOAN_MATCHES = 20           # taksit sayisi (lig maci)
@@ -58,6 +59,7 @@ def board_goal(db: Session, club: models.Club) -> models.BoardGoal:
     return g
 
 
+@finance.cat("prize")
 def settle_goal(db: Session, club: models.Club, pos: int):
     """Sezon sonu: hedef karsilandiysa odul + guven artisi, degilse guven kaybi ve taraftar tepkisi."""
     if club.owner_id is None: return None
@@ -87,6 +89,7 @@ def loan_limit(db, club) -> float:
     return round(base * (0.5 + _trust(db, club).board_trust / 100), 0)
 
 
+@finance.cat("loan")
 def take_loan(db, club, amount: float):
     c = _trust(db, club)
     if c.board_trust < 25: raise OpsError("board_refuses")
@@ -99,6 +102,7 @@ def take_loan(db, club, amount: float):
     return total
 
 
+@finance.cat("loan")
 def repay_loan(db, club, amount: float):
     if amount <= 0 or amount > club.balance: raise OpsError("insufficient_funds")
     left = amount
@@ -110,6 +114,7 @@ def repay_loan(db, club, amount: float):
     return round(amount - left, 1)
 
 
+@finance.cat("loan")
 def loan_tick(db, club):
     """Her lig macinda taksit dusulur (kasa yetmese bile; mali krize yol acabilir)."""
     for l in loans(db, club):
@@ -118,6 +123,7 @@ def loan_tick(db, club):
 
 
 # ---------------- scout ----------------
+@finance.cat("scout")
 def scout(db, club, pid: int, season: int) -> dict:
     p = db.get(models.Player, pid)
     if not p: raise OpsError("no_player")
@@ -151,6 +157,10 @@ def _top11(db, cid) -> set:
     return {p.id for p in ps}
 
 
+def market_club_name(db, cid):
+    c = db.get(models.Club, cid); return c.name if c else '?'
+
+
 def loan_candidates(db, club, limit=30) -> list:
     out = []
     for cid in db.scalars(select(models.Club.id).where(models.Club.league_id == club.league_id, models.Club.owner_id.is_(None))).all():
@@ -159,7 +169,7 @@ def loan_candidates(db, club, limit=30) -> list:
         for p in market.squad(db, cid):
             if p.id in top: continue
             v = economy.market_value(p.position, p.abilities, p.age, p.potential)
-            out.append({"id": p.id, "name": p.name, "age": p.age, "position": p.position, "abilities": p.abilities, "ovr": round(economy.ovr(p.position, p.abilities), 1),
+            out.append({"id": p.id, "name": p.name, "age": p.age, "position": p.position, "abilities": p.abilities, "ovr": round(economy.ovr(p.position, p.abilities), 1), "value": round(v, 1), "club": market_club_name(db, cid),
                         "fee": round(v * LOAN_FEE, 1), "wage": round(p.wage * LOAN_WAGE, 1)})
     out.sort(key=lambda x: -x["ovr"])
     return out[:limit]
@@ -169,6 +179,7 @@ def active_loans_in(db, club) -> list:
     return db.scalars(select(models.PlayerLoan).where(models.PlayerLoan.to_club_id == club.id, models.PlayerLoan.status == "active")).all()
 
 
+@finance.cat("transfer")
 def take_player_loan(db, club, pid: int, season: int):
     p = db.get(models.Player, pid)
     if not p or p.club_id is None: raise OpsError("not_loanable")
@@ -185,6 +196,7 @@ def take_player_loan(db, club, pid: int, season: int):
     market.remove_from_club(db, p)
     market.add_to_club(db, p, club, season, round(rec.orig_wage * LOAN_WAGE, 1), 1, "core")
     club.balance -= fee; db.add(rec); db.flush()
+    market.record(db, club, "loan", p, fee, owner.name, season, p.wage)
     return fee
 
 

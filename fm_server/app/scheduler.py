@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from . import config, models, runner, events, economy, market, development, continental, cup, coach, league as lg, clubnames, ops
+from . import config, models, runner, events, economy, market, development, continental, cup, coach, league as lg, clubnames, ops, activity, clock
 from .generator import make_squad, make_player
 import random
 
@@ -71,6 +71,7 @@ def tick(db: Session, now: datetime) -> dict:
     for region in real:
         stats["rollovers"] += _maybe_rollover(db, region, now)
     stats["events"] = events.process(db, now)
+    activity.release_inactive(db, clock.now())      # gercek saat: test/simulasyon tikleri gelecege atlasa da yoneticiyi pasif saymaz
     db.commit()
     return stats
 

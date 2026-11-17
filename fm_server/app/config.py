@@ -16,6 +16,20 @@ MAX_PRE_COMMANDS = 5
 MATCH_DAYS = [1, 4, 6]       # Sali, Cuma, Pazar (Monday=0)
 KICKOFF_HOUR_LOCAL = 19
 
+# Alt kademe bolge gruplari: 4. kademe 8 grup; komsu ciftler ayni 3. kademe grubuna yukselir (lig agaci: ust = (n+1)//2).
+AREAS = {
+    "TR": {4: ["Trakya", "Marmara", "Ege", "Akdeniz", "İç Anadolu", "Karadeniz", "Doğu Anadolu", "Güneydoğu"],
+           3: ["Kuzeybatı", "Güneybatı", "Orta-Kuzey", "Doğu"], 2: ["Batı", "Doğu"], 1: ["Süper Lig"]},
+    "EN": {4: ["North East", "North West", "Yorkshire", "Midlands", "South West", "South East", "London", "East Anglia"],
+           3: ["Northern", "Central", "Southern", "Eastern"], 2: ["North", "South"], 1: ["Premier League"]},
+}
+
+# Pasiflik: bu kadar gun gelmeyen yoneticinin kulubu yapay zekaya devredilir (0 = kapali). Yeni hesap bekleme suresi: takas icin saat.
+INACTIVE_RELEASE_DAYS = int(os.environ.get("FM_INACTIVE_RELEASE_DAYS", "30"))
+NEW_ACCOUNT_TRADE_HOURS = int(os.environ.get("FM_NEW_ACCOUNT_TRADE_HOURS", "12"))
+BID_MAX_VALUE_MULT = 3.0        # teklif, oyuncu degerinin en fazla 3 kati
+TRADE_MAX_CASH_MULT = 1.5       # takasta nakit, iki oyuncudan degerli olanin en fazla 1.5 kati
+
 REGIONS = {
     "TR": {"name": "Turkiye", "language": "tr", "tz": "Europe/Istanbul"},
     "EN": {"name": "English", "language": "en", "tz": "Europe/London"},
@@ -26,6 +40,11 @@ ENGINE = dict(phases_per_half=15, half_seconds=360, c0=0.50, k=2.0, conv=0.18, g
               unit_lo=0.75, unit_span=0.50, spirit_lo=0.95, spirit_span=0.10, conf_lo=0.92, conf_span=0.16,
               ai_bond=50.0, style_att=0.04, style_def=0.03)
 FITNESS = dict(play=-9.0, rec=7.0, floor=40.0, fatigue_eff=0.20, inj_base=0.004, inj_fat=0.02, inj_len=5)
+TRAIN = {"light": dict(dev=0.94, rec=2.0, inj=0.80), "normal": dict(dev=1.0, rec=0.0, inj=1.0), "heavy": dict(dev=1.08, rec=-2.0, inj=1.25)}   # antrenman yuku: gelisim / mac basi kondisyon toparlanmasi / sakatlik riski
+SPON = {"fixed": dict(name="Sabit gelir", seasons=1, fixed=1.08, win=0.0, note="Her maç aynı tutar. Sonuçtan bağımsız, öngörülebilir."),
+        "perf": dict(name="Başarı primli", seasons=1, fixed=0.70, win=0.85, note="Düşük sabit pay, her galibiyette prim. Güçlü takım kazanır, zayıf takım kaybeder."),
+        "long": dict(name="Uzun vadeli", seasons=2, fixed=1.02, win=0.0, note="İki sezon boyunca sabit gelir. Esneklik yok.")}
+SPON_EXPECTED_WIN = 0.40     # ekranda tahmini sezon geliri icin varsayilan galibiyet orani
 BOND = dict(rate=0.8, matches_ratio=42 / 34, decay=0.3)
 STORAGE_DIR = __import__("os").environ.get("FM_STORAGE_DIR", "./storage")
 ADMIN_KEY = __import__("os").environ.get("FM_ADMIN_KEY", "dev-admin")
@@ -75,7 +94,7 @@ DEV = dict(
     ment_youth_max_age=22, ment_base=0.30, ment_per_level=0.10,
     youth_max=12, youth_promote_ages=(17, 19), youth_release_age=20,
     intake_base=2, intake_pot_base=8.0, intake_pot_per_level=1.3, intake_pot_sd=2.0, initial_youth=4,
-    academy_max=5, academy_upgrade_cost=1000.0, academy_upkeep=80.0,   # kademe basina sezonluk gider
+    academy_max=10, academy_upgrade_cost=1000.0, academy_upkeep=80.0,   # kademe basina sezonluk gider
     bonus_academy=0.04, bond_start_academy=30.0,
     info_start=40, info_per_season=15,
 )

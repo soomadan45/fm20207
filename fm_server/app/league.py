@@ -40,6 +40,21 @@ def create_fixtures(db: Session, league: models.League, club_ids: list[int], tz:
                                 seed=league.id * 100000 + league.season * 1000 + rnd * 20 + h))
 
 
+def area_name(code: str, level: int, number: int) -> str:
+    """Kademe/bolge adi; tam piramitte (1,2,4,8) cografi isim, kisaltilmis piramitlerde (testler) genel isim."""
+    spec = config.REGIONS[code]; generic = f"{spec['name']} Lig {level}.{number}"
+    if list(config.PYRAMID_LEVELS) != [1, 2, 4, 8]: return generic
+    names = config.AREAS.get(code, {}).get(level)
+    if not names or number > len(names): return generic
+    return f"{level}. Lig · {names[number - 1]}" if level > 1 else names[0]
+
+
+def area_list(code: str) -> list[str]:
+    """Baslangicta secilebilecek 4. kademe bolgeleri."""
+    if list(config.PYRAMID_LEVELS) != [1, 2, 4, 8]: return []
+    return list(config.AREAS.get(code, {}).get(4, []))
+
+
 def seed_region(db: Session, code: str, season_start: datetime) -> models.Region:
     spec = config.REGIONS[code]
     region = db.scalar(select(models.Region).where(models.Region.code == code))
@@ -51,7 +66,7 @@ def seed_region(db: Session, code: str, season_start: datetime) -> models.Region
     for level, n_leagues in enumerate(config.PYRAMID_LEVELS, start=1):
         for number in range(1, n_leagues + 1):
             league = models.League(region_id=region.id, level=level, number=number, season=1,
-                                   name=f"{spec['name']} Lig {level}.{number}", season_start=season_start)
+                                   name=area_name(code, level, number), season_start=season_start)
             db.add(league); db.flush()
             power = 66.0 - 3.0 * (level - 1)     # ust ligler daha guclu
             clubs = []
@@ -69,7 +84,7 @@ def seed_region(db: Session, code: str, season_start: datetime) -> models.Region
     return region
 
 
-def claim_club(db: Session, user: models.User, region_code: str, club_name: str) -> models.Club:
+def claim_club(db: Session, user: models.User, region_code: str, club_name: str, area: int | None = None) -> models.Club:
     """Kullaniciya alt ligden bir yapay zeka kulubu verir; kurucu kadro baglari 45'ten baslar."""
     region = db.scalar(select(models.Region).where(models.Region.code == region_code))
     if not region:
@@ -85,6 +100,9 @@ def claim_club(db: Session, user: models.User, region_code: str, club_name: str)
         .order_by("h", models.League.number)
     ).first()
     league_id = row[0]
+    if area:      # secilen bolgenin grubu (1..n); dolu degilse varsayilan secim kalir
+        pick = db.scalar(select(models.League.id).where(models.League.region_id == region.id, models.League.level == bottom, models.League.number == area))
+        if pick and db.scalar(select(models.Club.id).where(models.Club.league_id == pick, models.Club.owner_id.is_(None))): league_id = pick
     club = db.scalar(select(models.Club).where(models.Club.league_id == league_id,
                                                 models.Club.owner_id.is_(None)).order_by(models.Club.id))
     if club is None:

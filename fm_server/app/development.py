@@ -2,7 +2,7 @@
 import random
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from . import config, models, infra
+from . import config, models, infra, economy
 from .generator import TECH, MENTAL, PHYS, GK_ATTRS, FIRST, LAST, TRAITS, PERSONALITY, FOCUS
 
 GROUPS = {"PHYS": PHYS, "TECH": TECH, "MENTAL": MENTAL}
@@ -50,9 +50,14 @@ def develop_ability_map(rng, abilities: dict, personality: dict, age: int, poten
 
 def develop_mentality(rng, personality: dict, age: int, academy_level: int) -> dict:
     out = dict(personality)
-    if age <= D["ment_youth_max_age"] and rng.random() < D["ment_base"] + D["ment_per_level"] * academy_level:
+    if age <= D["ment_youth_max_age"] and rng.random() < D["ment_base"] + D["ment_per_level"] * infra.acad_eff(academy_level):
         out["football_mentality"] = min(20, out["football_mentality"] + 1)
     return out
+
+
+def intensity(db: Session, club_id: int) -> str:
+    tp = db.get(models.TrainingPlan, club_id)
+    return tp.intensity if tp and tp.intensity in config.TRAIN else "normal"
 
 
 def run_season_development(db: Session, clubs: list[models.Club], season: int):
@@ -61,10 +66,17 @@ def run_season_development(db: Session, clubs: list[models.Club], season: int):
         rng = random.Random(c.id * 977 + season)
         human = c.owner_id is not None
         inf = infra.get(db, c) if human else None
+        ints = intensity(db, c.id) if human else "normal"
         for p in db.scalars(select(models.Player).where(models.Player.club_id == c.id)).all():
             mins = p.minutes if human else D["minutes_full"]
+            old = dict(p.abilities)
             p.abilities = develop_ability_map(rng, p.abilities, p.personality, p.age, p.potential, mins,
-                                              c.training_focus if human else "balanced", c.academy_level, p.position, infra.dev_boost(inf, p.position) if human else 1.0)
+                                              c.training_focus if human else "balanced", c.academy_level, p.position,
+                                              (infra.dev_boost(inf, p.position) * config.TRAIN[ints]["dev"]) if human else 1.0)
+            if human:
+                ch = {k: p.abilities[k] - v for k, v in old.items() if p.abilities.get(k, v) != v}
+                db.add(models.PlayerDevLog(club_id=c.id, player_id=p.id, season=season, age=p.age, ovr_before=round(economy.ovr(p.position, old), 1),
+                                           ovr_after=round(economy.ovr(p.position, p.abilities), 1), changes=ch))
             p.personality = develop_mentality(rng, p.personality, p.age, c.academy_level if human else 1)
             p.minutes = 0
         if human:
@@ -84,7 +96,7 @@ def youth_count(db: Session, club_id: int) -> int:
 
 
 def make_youth(rng: random.Random, level: int) -> dict:
-    pot = int(max(4, min(19, round(rng.gauss(D["intake_pot_base"] + D["intake_pot_per_level"] * level, D["intake_pot_sd"])))))
+    pot = int(max(4, min(19, round(rng.gauss(D["intake_pot_base"] + D["intake_pot_per_level"] * infra.acad_eff(level), D["intake_pot_sd"])))))
     pos = rng.choices(["GK", "DEF", "MID", "ATT"], weights=[1, 3, 3, 2])[0]
     cur = max(1.0, pot * 0.5)
     ab = {}
@@ -101,7 +113,7 @@ def make_youth(rng: random.Random, level: int) -> dict:
 def intake(db: Session, club: models.Club, season: int, n: int | None = None) -> int:
     """Akademi seviyesine gore yeni 16 yas adaylar. Kontenjan dolarsa en dusuk potansiyelli genc elenir."""
     rng = random.Random(club.id * 313 + season)
-    n = n if n is not None else D["intake_base"] + club.academy_level
+    n = n if n is not None else D["intake_base"] + int(infra.acad_eff(club.academy_level))
     for _ in range(n):
         db.add(models.Youth(club_id=club.id, info=min(100, D["info_start"] + infra.scout_info(infra.get(db, club))), **make_youth(rng, club.academy_level)))
     db.flush()

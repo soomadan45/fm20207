@@ -2,16 +2,17 @@
 from collections import Counter
 from datetime import datetime, timedelta
 from fastapi import FastAPI, Depends, HTTPException, Header, Request, Body
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 import os as _os
 import json
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
-from . import ops, club_life, discipline, offline, clock, ratelimit, accounts, config, models, security, league, runner, scheduler, push, market, economy, development, continental, tactics, coach, infra, events, trade, dressing
+from . import visuals, looks, utourney, community, friendly, activity, ops, club_life, discipline, offline, clock, ratelimit, accounts, config, models, security, league, runner, scheduler, push, market, economy, development, continental, tactics, coach, infra, events, trade, dressing
 from . import engine as game_engine
 from .db import Base, engine, get_db, SessionLocal
+from . import finance
 
 app = FastAPI(title="FM 2027 Online", version="0.2.0")
 _STATIC = _os.path.join(_os.path.dirname(__file__), "static")
@@ -62,6 +63,7 @@ def current_user(authorization: str = Header(default=""), db: Session = Depends(
     user = db.get(models.User, uid) if uid else None
     if not user:
         raise HTTPException(401, "invalid_token")
+    activity.touch(db, user.id)
     return user
 
 
@@ -94,6 +96,7 @@ class LoginIn(BaseModel):
 class ClubIn(BaseModel):
     name: str = Field(min_length=2, max_length=40)
     region: str = "TR"
+    area: int | None = None
 
 
 class CommandIn(BaseModel):
@@ -182,6 +185,12 @@ def delete_page():
     return FileResponse(_os.path.join(_STATIC, "delete-account.html"))
 
 
+@app.get("/regions/areas")
+def region_areas():
+    """Baslangic ekrani: bolge (ulke) basina 4. kademe alt bolge gruplari."""
+    return {code: league.area_list(code) for code in config.REGIONS}
+
+
 # ---------- kulup ----------
 @app.post("/club", status_code=201)
 def create_club(body: ClubIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
@@ -191,7 +200,7 @@ def create_club(body: ClubIn, user: models.User = Depends(current_user), db: Ses
         raise HTTPException(422, "unknown_region")
     league.seed_region(db, body.region, _next_season_start())
     try:
-        club = league.claim_club(db, user, body.region, body.name)
+        club = league.claim_club(db, user, body.region, body.name, body.area)
     except ValueError as e:
         raise HTTPException(409, str(e))
     return {"club_id": club.id, "league_id": club.league_id, "name": club.name,
@@ -404,13 +413,135 @@ def standings(league_id: int, user: models.User = Depends(current_user), db: Ses
         for i, (s, name) in enumerate(table)]}
 
 
+@app.get("/clubs/{club_id}/profile")
+def club_profile(club_id: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    """Herkese acik kulup profili: lig/sira, sezon karnesi, son 5 mac, en iyi oyuncular, kupa dolabi (sampiyonluklar), yonetici durumu."""
+    c = db.get(models.Club, club_id)
+    if not c: raise HTTPException(404, "club_not_found")
+    lg = db.get(models.League, c.league_id)
+    rank = scheduler.ranking(db, lg); st = db.scalar(select(models.Standing).where(models.Standing.league_id == lg.id, models.Standing.season == lg.season, models.Standing.club_id == c.id))
+    last = db.scalars(select(models.Match).where(models.Match.status == "finished", or_(models.Match.home_id == c.id, models.Match.away_id == c.id)).order_by(models.Match.kickoff_utc.desc()).limit(5)).all()
+    form = []
+    for m in reversed(last):
+        gf, ga = (m.home_goals, m.away_goals) if m.home_id == c.id else (m.away_goals, m.home_goals)
+        form.append({"r": "G" if gf > ga else "B" if gf == ga else "M", "score": f"{gf}-{ga}", "kind": m.kind})
+    ps = sorted(market.squad(db, c.id), key=lambda p: -economy.ovr(p.position, p.abilities))[:8]
+    trophies = []
+    for s in db.scalars(select(models.Standing).where(models.Standing.club_id == c.id)).all():
+        l2 = db.get(models.League, s.league_id)
+        if s.season >= l2.season and l2.status != "finished": continue         # sezon henuz bitmedi
+        if scheduler.ranking(db, l2, s.season)[:1] == [c.id] and s.played > 0: trophies.append({"season": s.season, "league": l2.name, "level": l2.level})
+    human = c.owner_id is not None
+    am = community.membership(db, c.id) if human and not config.OFFLINE else None
+    ally = db.get(models.Alliance, am.alliance_id).name if am else None
+    seen = activity.last_seen(db, c.owner_id) if human and not config.OFFLINE else None
+    return {"id": c.id, "name": c.name, "mine": c.owner_id == user.id, "human": human,
+            "alliance": ally, "league": {"id": lg.id, "name": lg.name, "level": lg.level}, "pos": rank.index(c.id) + 1 if c.id in rank else None, "n": len(rank),
+            "record": {"played": st.played, "won": st.won, "drawn": st.drawn, "lost": st.lost, "gf": st.goals_for, "ga": st.goals_against, "points": st.points} if st else None,
+            "form": form, "players": [{"name": p.name, "pos": p.position, "age": p.age, "ovr": round(economy.ovr(p.position, p.abilities), 1)} for p in ps],
+            "trophies": sorted(trophies, key=lambda t: (t["level"], -t["season"])),
+            "manager": {"status": activity.status(seen), "last_seen": seen.isoformat() if seen else None} if human and not config.OFFLINE else None}
+
+
+@app.get("/league/{league_id}/stats")
+def league_stats(league_id: int, season: int | None = None, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    """Lig istatistikleri: oyuncu liderleri (gol, asist, kurtaris, gol yemeyen kaleci, kart, puan ortalamasi, macin adami) + ev/deplasman tablolari, rekorlar, fair play, topla oynama, sezon arsivi."""
+    lg = db.get(models.League, league_id)
+    if not lg: raise HTTPException(404, "league_not_found")
+    season = season or lg.season
+    rows = db.scalars(select(models.LeagueStat).where(models.LeagueStat.league_id == league_id, models.LeagueStat.season == season)).all()
+    def top(key, n=10, pos=None, extra=None):
+        rs = [r for r in rows if getattr(r, key) > 0 and (pos is None or r.position == pos)]
+        rs.sort(key=lambda r: (-getattr(r, key), r.apps, r.player_name))
+        return [{"player_id": r.player_id, "name": r.player_name, "club_id": r.club_id, "club": r.club_name, "pos": r.position, "apps": r.apps, "value": getattr(r, key)} for r in rs[:n]]
+    cards = [r for r in rows if r.yellow or r.red]
+    cards.sort(key=lambda r: (-(r.red * 3 + r.yellow), r.player_name))
+    clubs = {c.id: c.name for c in db.scalars(select(models.Club).where(models.Club.league_id == league_id)).all()}
+    ms = db.scalars(select(models.Match).where(models.Match.league_id == league_id, models.Match.season == season, models.Match.kind == "league", models.Match.status == "finished")).all()
+    # puan ortalamasi ve macin adami (yalniz puani tutulan maclar: online'da tum maclar; cevrimdisi modda yalniz insan kulubunun maclari)
+    mids = [m.id for m in ms]; info = {r.player_id: r for r in rows}
+    rat = {}; motm = {}; best = {}
+    if mids:
+        q = select(models.PlayerMatchRating).where(models.PlayerMatchRating.match_id.in_(mids))
+        if config.OFFLINE:       # cevrimdisi: puan yalniz insan kulubunun maclari/oyunculari icin tutulur; rakip AI oyunculari kismi veri olur, dislanir
+            q = q.where(models.PlayerMatchRating.club_id.in_(select(models.Club.id).where(models.Club.owner_id.is_not(None))))
+        for pr in db.scalars(q).all():
+            a = rat.setdefault(pr.player_id, [0.0, 0]); a[0] += pr.rating; a[1] += 1
+            if pr.match_id not in best or pr.rating > best[pr.match_id][0]: best[pr.match_id] = (pr.rating, pr.player_id)
+        for _, pid in best.values(): motm[pid] = motm.get(pid, 0) + 1
+    min_apps = max(2, len(ms) // max(1, len(set(m.home_id for m in ms) | set(m.away_id for m in ms))) // 3) if ms else 2
+    def _pl(pid, v, **kw):
+        r = info.get(pid)
+        return {"player_id": pid, "name": r.player_name if r else "?", "club_id": r.club_id if r else 0, "club": r.club_name if r else "", "pos": r.position if r else "", "apps": rat.get(pid, [0, 0])[1], "value": v, **kw}
+    avg_rating = sorted([_pl(pid, round(a[0] / a[1], 2)) for pid, a in rat.items() if a[1] >= min_apps], key=lambda x: (-x["value"], x["name"]))[:10]
+    motm_list = sorted([_pl(pid, n) for pid, n in motm.items()], key=lambda x: (-x["value"], x["name"]))[:10]
+    poss = {}; shots = {}
+    for m in ms:
+        s = (m.state or {}).get("ms")
+        if not s: continue
+        for side, cid in (("home", m.home_id), ("away", m.away_id)):
+            o = s["poss"]["home"] + s["poss"]["away"]
+            if not o: continue
+            a = poss.setdefault(cid, [0.0, 0]); a[0] += 100 * s["poss"][side] / o; a[1] += 1
+            b = shots.setdefault(cid, [0, 0, 0]); b[0] += s["shots"][side]; b[1] += s["sot"][side]; b[2] += 1
+    def blank(): return {"played": 0, "won": 0, "drawn": 0, "lost": 0, "gf": 0, "ga": 0, "points": 0, "cs": 0}
+    home_t, away_t = {c: blank() for c in clubs}, {c: blank() for c in clubs}
+    hw = dw = aw = hg = ag = 0; best = worst = None
+    for m in ms:
+        if m.home_goals is None or m.away_goals is None: continue
+        hg += m.home_goals; ag += m.away_goals
+        if m.home_goals > m.away_goals: hw += 1
+        elif m.home_goals == m.away_goals: dw += 1
+        else: aw += 1
+        for t, gf, ga in ((home_t.get(m.home_id), m.home_goals, m.away_goals), (away_t.get(m.away_id), m.away_goals, m.home_goals)):
+            if t is None: continue
+            t["played"] += 1; t["gf"] += gf; t["ga"] += ga; t["cs"] += 1 if ga == 0 else 0
+            if gf > ga: t["won"] += 1; t["points"] += 3
+            elif gf == ga: t["drawn"] += 1; t["points"] += 1
+            else: t["lost"] += 1
+        mg = {"match_id": m.id, "round": m.round, "home": clubs.get(m.home_id, "?"), "away": clubs.get(m.away_id, "?"), "score": f"{m.home_goals}-{m.away_goals}"}
+        if best is None or abs(m.home_goals - m.away_goals) > best[0]: best = (abs(m.home_goals - m.away_goals), mg)
+        if worst is None or m.home_goals + m.away_goals > worst[0]: worst = (m.home_goals + m.away_goals, mg)
+    n = hw + dw + aw
+    def table(d):
+        out = [{"club_id": c, "club": clubs[c], **v} for c, v in d.items() if v["played"]]
+        out.sort(key=lambda r: (-r["points"], -(r["gf"] - r["ga"]), -r["gf"], r["club"]))
+        return out
+    st = db.scalars(select(models.Standing).where(models.Standing.league_id == league_id, models.Standing.season == season, models.Standing.played > 0)).all()
+    seasons = sorted({s for (s,) in db.execute(select(models.Standing.season).where(models.Standing.league_id == league_id, models.Standing.played > 0).distinct()).all()})
+    history = []
+    for sn in seasons:
+        if sn >= lg.season: continue       # biten sezonlar: sampiyon + gol krali
+        srows = db.execute(select(models.Standing, models.Club.name).join(models.Club, models.Club.id == models.Standing.club_id).where(models.Standing.league_id == league_id, models.Standing.season == sn)).all()
+        if not srows: continue
+        ch = sorted(srows, key=lambda r: (-r[0].points, -(r[0].goals_for - r[0].goals_against), -r[0].goals_for, r[1]))[0]
+        ts = db.scalars(select(models.LeagueStat).where(models.LeagueStat.league_id == league_id, models.LeagueStat.season == sn, models.LeagueStat.goals > 0).order_by(models.LeagueStat.goals.desc(), models.LeagueStat.apps)).first()
+        history.append({"season": sn, "champion": ch[1], "points": ch[0].points, "top_scorer": {"name": ts.player_name, "club": ts.club_name, "goals": ts.goals} if ts else None})
+    fair = {}
+    for r in rows:
+        f = fair.setdefault(r.club_id, {"club_id": r.club_id, "club": r.club_name, "yellow": 0, "red": 0}); f["yellow"] += r.yellow; f["red"] += r.red
+    fair = sorted(fair.values(), key=lambda f: (f["red"] * 3 + f["yellow"], f["club"]))
+    return {"league": lg.name, "season": season, "current_season": lg.season, "seasons": seasons or [lg.season], "history": history, "matches": n,
+            "players": {"goals": top("goals"), "assists": top("assists"), "saves": top("saves", pos="GK"), "clean_sheets": top("clean_sheets", pos="GK"), "rating": avg_rating, "motm": motm_list,
+                        "cards": [{"player_id": r.player_id, "name": r.player_name, "club": r.club_name, "yellow": r.yellow, "red": r.red} for r in cards[:10]]},
+            "teams": {"home": table(home_t), "away": table(away_t),
+                      "attack": sorted([{"club": clubs.get(s.club_id, "?"), "value": s.goals_for, "played": s.played} for s in st], key=lambda x: (-x["value"], x["club"]))[:5],
+                      "defense": sorted([{"club": clubs.get(s.club_id, "?"), "value": s.goals_against, "played": s.played} for s in st], key=lambda x: (x["value"], x["club"]))[:5],
+                      "fair_play": fair[:5],
+                      "possession": sorted([{"club": clubs.get(c, "?"), "value": round(a[0] / a[1], 1)} for c, a in poss.items() if a[1]], key=lambda x: (-x["value"], x["club"])),
+                      "shots": sorted([{"club": clubs.get(c, "?"), "shots": round(b[0] / b[2], 1), "sot": round(b[1] / b[2], 1)} for c, b in shots.items() if b[2]], key=lambda x: (-x["shots"], x["club"]))},
+            "summary": {"home_wins": hw, "draws": dw, "away_wins": aw, "home_goals": hg, "away_goals": ag,
+                        "avg_goals": round((hg + ag) / n, 2) if n else 0, "home_win_pct": round(100 * hw / n) if n else 0, "away_win_pct": round(100 * aw / n) if n else 0,
+                        "draw_pct": round(100 * dw / n) if n else 0, "biggest_win": best[1] if best else None, "highest_scoring": worst[1] if worst else None}}
+
+
 @app.get("/league/{league_id}/fixtures")
 def fixtures(league_id: int, round: int | None = None, user: models.User = Depends(current_user),
              db: Session = Depends(get_db)):
     lg = db.get(models.League, league_id)
     if not lg:
         raise HTTPException(404, "league_not_found")
-    q = select(models.Match).where(models.Match.league_id == league_id, models.Match.season == lg.season)
+    q = select(models.Match).where(models.Match.league_id == league_id, models.Match.season == lg.season, models.Match.kind != "friendly")
     if round:
         q = q.where(models.Match.round == round)
     ms = db.scalars(q.order_by(models.Match.round, models.Match.id)).all()
@@ -500,6 +631,58 @@ def admin_run_round(league_id: int, rnd: int, db: Session = Depends(get_db)):
 @app.post("/admin/tick", dependencies=[Depends(admin_only)])
 def admin_tick(now: datetime | None = None, db: Session = Depends(get_db)):
     return scheduler.tick(db, now or clock.now())
+
+
+class MuteIn(BaseModel):
+    club_id: int
+    hours: int = Field(default=24, ge=1, le=24 * 365)
+    reason: str = Field(default="", max_length=120)
+
+
+@app.get("/admin/chat/reports", dependencies=[Depends(admin_only)])
+def admin_chat_reports(db: Session = Depends(get_db)):
+    """Sikayet kuyrugu: en cok sikayet edilen mesajlar (gizlenmis olanlar dahil)."""
+    rows = db.execute(select(models.ChatReport.message_id, func.count().label("n")).group_by(models.ChatReport.message_id).order_by(func.count().desc()).limit(50)).all()
+    out = []
+    for mid, n in rows:
+        m = db.get(models.ChatMessage, mid)
+        if m:
+            c = db.scalar(select(models.Club).where(models.Club.owner_id == m.user_id))
+            out.append({"message_id": mid, "reports": n, "text": m.text, "hidden": m.hidden, "user_id": m.user_id, "club_id": c.id if c else None, "club": m.club_name})
+    return {"reports": out}
+
+
+@app.delete("/admin/chat/{mid}", dependencies=[Depends(admin_only)])
+def admin_chat_hide(mid: int, db: Session = Depends(get_db)):
+    m = db.get(models.ChatMessage, mid)
+    if not m: raise HTTPException(404, "no_message")
+    m.hidden = True; db.commit(); return {"ok": True}
+
+
+@app.post("/admin/chat/mute", dependencies=[Depends(admin_only)])
+def admin_chat_mute(body: MuteIn, db: Session = Depends(get_db)):
+    c = db.get(models.Club, body.club_id)
+    if not c or c.owner_id is None: raise HTTPException(404, "no_human_club")
+    db.add(models.ChatMute(user_id=c.owner_id, until=clock.now() + timedelta(hours=body.hours), reason=body.reason, created_at=clock.now()))
+    db.add(models.Notification(user_id=c.owner_id, kind="muted", payload={"hours": body.hours, "reason": body.reason})); db.commit()
+    return {"ok": True, "until": (clock.now() + timedelta(hours=body.hours)).isoformat()}
+
+
+@app.delete("/admin/chat/mute/{club_id}", dependencies=[Depends(admin_only)])
+def admin_chat_unmute(club_id: int, db: Session = Depends(get_db)):
+    c = db.get(models.Club, club_id)
+    if not c or c.owner_id is None: raise HTTPException(404, "no_human_club")
+    db.execute(delete(models.ChatMute).where(models.ChatMute.user_id == c.owner_id)); db.commit(); return {"ok": True}
+
+
+@app.get("/admin/inactive", dependencies=[Depends(admin_only)])
+def admin_inactive(db: Session = Depends(get_db)):
+    """Pasif yoneticiler (3+ gundur gelmeyen), en uzun suredir gelmeyen basta."""
+    out = []
+    for c in db.scalars(select(models.Club).where(models.Club.owner_id.is_not(None))).all():
+        seen = activity.last_seen(db, c.owner_id); s = activity.status(seen)
+        if s in ("idle", "away"): out.append({"club_id": c.id, "club": c.name, "status": s, "last_seen": seen.isoformat() if seen else None})
+    out.sort(key=lambda r: r["last_seen"] or ""); return {"inactive": out, "release_days": config.INACTIVE_RELEASE_DAYS}
 
 
 @app.get("/notifications")
@@ -607,7 +790,23 @@ def club_finance(user: models.User = Depends(current_user), db: Session = Depend
     bill = economy.season_wage_bill(db, c.id); med = economy.league_median_bill(db, c.league_id)
     return {"balance": round(c.balance, 1), "wage_bill": round(bill, 1), "league_median_bill": round(med, 1),
             "wage_tax_season": round(economy.wage_tax(bill, med), 1), "crisis": economy.in_crisis(c),
-            "window_open": market.window_open(db, c), "season": lg.season}
+            "window_open": market.window_open(db, c), "season": lg.season,
+            "squad_max": config.MARKET["squad_max"], "min_raise": config.MARKET["min_raise"], "ai_floor": config.MARKET["ai_floor"], "release_cost": config.MARKET["release_cost"],
+            "fa_wage_cap": round(config.MARKET["fa_wage_cap"] * med, 1)}
+
+
+@app.get("/club/finance/report")
+def club_finance_report(season: int | None = None, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); lg = db.get(models.League, c.league_id)
+    seasons = sorted({s for (s,) in db.execute(select(models.FinanceEntry.season).where(models.FinanceEntry.club_id == c.id).distinct())} | {lg.season}, reverse=True)
+    sel = season if season in seasons else lg.season
+    st = db.scalar(select(models.Standing).where(models.Standing.league_id == lg.id, models.Standing.season == lg.season, models.Standing.club_id == c.id))
+    bill = economy.season_wage_bill(db, c.id); med = economy.league_median_bill(db, c.league_id); lb = ops.loans(db, c)
+    r = finance.report(db, c, sel, st.played if st else 0)
+    if sel != lg.season: r["forecast"] = None
+    return {**r, "balance": round(c.balance, 1), "wage_bill": round(bill, 1), "wage_tax": round(economy.wage_tax(bill, med), 1), "league_median_bill": round(med, 1), "crisis": economy.in_crisis(c),
+            "debt": ops.debt(db, c), "loan_limit": ops.loan_limit(db, c), "loan_per_match": round(sum(l.per_match for l in lb), 1), "window_open": market.window_open(db, c),
+            "wage_t1": round(config.ECON["tax_t1"] * med, 1), "wage_t2": round(config.ECON["tax_t2"] * med, 1), "currency": "B (oyun parası)", "period": f"{sel}. sezon", "seasons": seasons, "current_season": lg.season}
 
 
 @app.get("/club/contracts")
@@ -642,7 +841,9 @@ def _listing_out(db, L: models.Listing, me: int) -> dict:
     return {"id": L.id, "player": {"id": p.id, "name": p.name, "age": p.age, "position": p.position, "abilities": p.abilities,
                                    "value": round(economy.market_value(p.position, p.abilities, p.age, p.potential), 1)},
             "seller_club_id": L.seller_club_id, "min_price": L.min_price, "closes_at": L.closes_at.isoformat() + "Z",
-            "top_bid": top.amount if top else None, "my_bid": mine.amount if mine else None, "own": L.seller_club_id == me}
+            "top_bid": top.amount if top else None, "my_bid": mine.amount if mine else None, "own": L.seller_club_id == me,
+            "seller": (db.get(models.Club, L.seller_club_id).name if L.seller_club_id else "Serbest havuz"),
+            "wage_core": economy.wage_for(p, "core"), "wage_rotation": economy.wage_for(p, "rotation"), "ovr": round(economy.ovr(p.position, p.abilities), 1)}
 
 
 @app.get("/market/listings")
@@ -653,12 +854,21 @@ def market_listings(user: models.User = Depends(current_user), db: Session = Dep
     return {"window_open": market.window_open(db, c), "listings": [_listing_out(db, L, c.id) for L in rows]}
 
 
+@app.get("/market/history")
+def market_history(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db)
+    rows = db.scalars(select(models.TransferRecord).where(models.TransferRecord.club_id == c.id).order_by(models.TransferRecord.id.desc()).limit(80)).all()
+    return {"records": [{"id": r.id, "season": r.season, "kind": r.kind, "player_id": r.player_id, "name": r.player_name, "position": r.position, "age": r.age,
+                         "other": r.other, "fee": r.fee, "wage": r.wage, "at": r.created_at.isoformat() + "Z"} for r in rows]}
+
+
 @app.get("/market/free-agents")
 def free_agents(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     c = my_club(user, db)
     ps = db.scalars(select(models.Player).where(models.Player.club_id.is_(None)).limit(100)).all()
     return {"players": [{"id": p.id, "name": p.name, "age": p.age, "position": p.position, "abilities": p.abilities,
-                         "wage_core": economy.wage_for(p, "core"), "wage_rotation": economy.wage_for(p, "rotation")} for p in ps]}
+                         "wage_core": economy.wage_for(p, "core"), "wage_rotation": economy.wage_for(p, "rotation"),
+                         "ovr": round(economy.ovr(p.position, p.abilities), 1), "value": round(economy.market_value(p.position, p.abilities, p.age, p.potential), 1)} for p in ps]}
 
 
 class SellIn(BaseModel):
@@ -714,6 +924,7 @@ def academy(user: models.User = Depends(current_user), db: Session = Depends(get
 
 
 @app.post("/club/academy/upgrade")
+@finance.cat("facility")
 def academy_upgrade(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     c = my_club(user, db)
     nxt = c.academy_level + 1
@@ -735,7 +946,9 @@ def _infra_view(db, c):
     fac.append({"key": "academy", "name": "Akademi", "level": c.academy_level, "max": config.DEV["academy_max"],
                 "cost": config.DEV["academy_upgrade_cost"] * nxt if nxt <= config.DEV["academy_max"] else None, "upkeep": config.DEV["academy_upkeep"] * c.academy_level})
     staff = {s.role: {"role": s.role, "name": s.name, "quality": s.quality, "wage": s.wage} for s in db.scalars(select(models.Staff).where(models.Staff.club_id == c.id)).all()}
-    return {"balance": round(c.balance, 1), "facilities": fac, "roles": infra.ROLES, "staff": staff, "candidates": infra.candidates(c, season),
+    lv = {r: infra.role_level(db, c, r) for r in infra.ROLES}
+    return {"balance": round(c.balance, 1), "facilities": fac, "roles": infra.ROLES, "staff": staff, "candidates": infra.candidates(c, season, lv),
+            "caps": {r: infra.staff_cap(lv[r]) for r in infra.ROLES}, "role_fac": infra.ROLE_FAC,
             "staff_wages": round(sum(s["wage"] for s in staff.values()), 1)}
 
 
@@ -745,6 +958,7 @@ def club_infra(user: models.User = Depends(current_user), db: Session = Depends(
 
 
 @app.post("/club/infra/{key}/upgrade")
+@finance.cat("facility")
 def infra_upgrade(key: str, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     c = my_club(user, db)
     if key == "academy": return academy_upgrade(user, db)
@@ -831,7 +1045,8 @@ def chat_list(league_id: int, after: int = 0, user: models.User = Depends(curren
     if c.league_id != league_id: raise HTTPException(403, "not_your_league")
     rows = db.scalars(select(models.ChatMessage).where(models.ChatMessage.league_id == league_id, models.ChatMessage.hidden == False, models.ChatMessage.id > after)  # noqa: E712
                       .order_by(models.ChatMessage.id.desc()).limit(50)).all()
-    return {"messages": [{"id": m.id, "club": m.club_name, "text": m.text, "mine": m.user_id == user.id, "at": m.created_at.isoformat()} for m in reversed(rows)]}
+    cid = {u: i for u, i in db.execute(select(models.Club.owner_id, models.Club.id).where(models.Club.league_id == league_id, models.Club.owner_id.is_not(None))).all()}
+    return {"messages": [{"id": m.id, "club": m.club_name, "club_id": cid.get(m.user_id), "text": m.text, "mine": m.user_id == user.id, "at": m.created_at.isoformat()} for m in reversed(rows)]}
 
 
 class ChatIn(BaseModel):
@@ -842,6 +1057,7 @@ class ChatIn(BaseModel):
 def chat_post(league_id: int, body: ChatIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     _chat_guard(); c = my_club(user, db)
     if c.league_id != league_id: raise HTTPException(403, "not_your_league")
+    if activity.muted(db, user.id): raise HTTPException(403, "muted")
     text = " ".join(body.text.split())
     if not text: raise HTTPException(422, "empty")
     low = text.lower()
@@ -922,6 +1138,7 @@ class DmIn(BaseModel):
 @app.post("/dm/{club_id}", status_code=201)
 def dm_send(club_id: int, body: DmIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     _chat_guard(); me = my_club(user, db); peer = _dm_peer(db, me, club_id)
+    if activity.muted(db, user.id): raise HTTPException(403, "muted")
     text = " ".join(body.text.split())
     if not text: raise HTTPException(422, "empty")
     low = text.lower()
@@ -983,12 +1200,14 @@ def trades_peer_players(club_id: int, user: models.User = Depends(current_user),
 @app.post("/trades/club/{club_id}", status_code=201)
 def trades_offer(club_id: int, body: TradeIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     _chat_guard(); me = my_club(user, db); peer = _dm_peer(db, me, club_id); season = db.get(models.League, me.league_id).season
+    if (clock.now() - user.created_at) < timedelta(hours=config.NEW_ACCOUNT_TRADE_HOURS): raise HTTPException(403, "new_account")
     t = _trade_err(lambda: trade.offer(db, me, peer, body.give_id, body.want_id, body.cash, season)); db.commit(); return {"id": t.id}
 
 
 @app.post("/trades/{tid}/accept")
 def trades_accept(tid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     _chat_guard(); me = my_club(user, db); season = db.get(models.League, me.league_id).season
+    if (clock.now() - user.created_at) < timedelta(hours=config.NEW_ACCOUNT_TRADE_HOURS): raise HTTPException(403, "new_account")
     _trade_err(lambda: trade.respond(db, me, tid, True, season)); db.commit(); return {"ok": True}
 
 
@@ -1005,12 +1224,17 @@ def trades_cancel(tid: int, user: models.User = Depends(current_user), db: Sessi
 
 # ---- liderlik tablosu (yalniz cevrim ici; lig seviyesi normalize edilir) ----
 @app.get("/leaderboard")
-def leaderboard(kind: str = "success", user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+def leaderboard(kind: str = "success", scope: str = "all", user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     if config.OFFLINE: return {"available": False, "rows": []}
     if kind not in ("success", "winrate", "cash", "fans"): raise HTTPException(422, "bad_kind")
-    me = my_club(user, db); rows = []
+    if scope not in ("all", "league", "region", "friends"): raise HTTPException(422, "bad_scope")
+    me = my_club(user, db); mylg = db.get(models.League, me.league_id); rows = []
+    fr = {f.club_id for f in db.scalars(select(models.Friendship).where(models.Friendship.user_id == user.id)).all()} | {me.id}
     for c in db.scalars(select(models.Club).where(models.Club.owner_id.is_not(None))).all():
         lg = db.get(models.League, c.league_id)
+        if scope == "league" and lg.id != mylg.id: continue
+        if scope == "region" and lg.region_id != mylg.region_id: continue
+        if scope == "friends" and c.id not in fr: continue
         st = db.scalar(select(models.Standing).where(models.Standing.league_id == lg.id, models.Standing.season == lg.season, models.Standing.club_id == c.id))
         pl = st.played if st else 0
         if kind == "success": v = round(100 * (st.points / (3 * pl)) * (1 + 0.12 * (5 - lg.level)), 1) if pl else 0.0
@@ -1019,7 +1243,320 @@ def leaderboard(kind: str = "success", user: models.User = Depends(current_user)
         else: v = round(club_life.meta(db, c).fan_sat, 1)
         rows.append({"club_id": c.id, "club": c.name, "league": lg.name, "level": lg.level, "value": v})
     rows.sort(key=lambda r: -r["value"]); db.commit()
-    return {"available": True, "kind": kind, "rows": [{**r, "rank": i + 1, "mine": r["club_id"] == me.id} for i, r in enumerate(rows[:30])]}
+    out = [{**r, "rank": i + 1, "mine": r["club_id"] == me.id} for i, r in enumerate(rows)]
+    top = out[:30]; mine = next((r for r in out if r["mine"]), None)
+    return {"available": True, "kind": kind, "scope": scope, "total": len(out), "rows": top, "me": mine if mine and mine["rank"] > 30 else None}
+
+
+# ---- genel sohbet, duyuru, ittifak ----
+def _ce(e):
+    code = str(e)
+    return HTTPException({"slow_down": 429, "empty": 422, "no_links": 422, "bad_name": 422}.get(code, 403 if code in ("muted", "not_leader") else 409), code)
+
+
+@app.get("/community/chat")
+def community_chat(channel: str = "g", after: int = 0, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); c = my_club(user, db)
+    if channel == "a":
+        m = community.membership(db, c.id)
+        if not m: raise HTTPException(403, "not_member")
+        channel = f"a{m.alliance_id}"
+    elif channel != "g": raise HTTPException(422, "bad_channel")
+    return {"channel": channel, "messages": community.messages(db, channel, user.id, after)}
+
+
+class ChanIn(BaseModel):
+    text: str = Field(min_length=1, max_length=200)
+    channel: str = "g"
+
+
+@app.post("/community/chat", status_code=201)
+def community_post(body: ChanIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    _chat_guard(); c = my_club(user, db); ch = "g"
+    if body.channel == "a":
+        m = community.membership(db, c.id)
+        if not m: raise HTTPException(403, "not_member")
+        ch = f"a{m.alliance_id}"
+    elif body.channel != "g": raise HTTPException(422, "bad_channel")
+    try: m = community.post(db, user, c, ch, body.text)
+    except community.CommunityError as e: raise _ce(e)
+    return {"id": m.id}
+
+
+@app.get("/announcements")
+def announcements(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(models.ChannelMessage).where(models.ChannelMessage.channel == "ann", models.ChannelMessage.hidden == False)  # noqa: E712
+                      .order_by(models.ChannelMessage.id.desc()).limit(3)).all()
+    return {"items": [{"id": r.id, "text": r.text, "at": r.created_at.isoformat() + "Z"} for r in rows if clock.now() - r.created_at < timedelta(days=7)]}
+
+
+class AnnIn(BaseModel):
+    text: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/admin/announce", dependencies=[Depends(admin_only)], status_code=201)
+def admin_announce(body: AnnIn, db: Session = Depends(get_db)):
+    db.add(models.ChannelMessage(channel="ann", user_id=0, club_name="Yönetim", text=body.text.strip(), created_at=clock.now())); db.commit(); return {"ok": True}
+
+
+class AllyIn(BaseModel):
+    name: str = Field(min_length=3, max_length=24)
+
+
+def _ally_view(db, a, mine_id=None):
+    ms = db.scalars(select(models.AllianceMember).where(models.AllianceMember.alliance_id == a.id).order_by(models.AllianceMember.id)).all()
+    mem = []
+    for m in ms:
+        c = db.get(models.Club, m.club_id)
+        if not c: continue
+        lg = db.get(models.League, c.league_id)
+        st = db.scalar(select(models.Standing).where(models.Standing.league_id == lg.id, models.Standing.season == lg.season, models.Standing.club_id == c.id))
+        mem.append({"club_id": c.id, "club": c.name, "league": lg.name, "level": lg.level, "points": st.points if st else 0, "leader": c.id == a.leader_club_id,
+                    "status": activity.status(activity.last_seen(db, c.owner_id)) if c.owner_id else "away"})
+    return {"id": a.id, "name": a.name, "members": mem, "n": len(mem), "max": community.MAX_MEMBERS}
+
+
+@app.get("/alliances")
+def alliances(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    if config.OFFLINE: return {"available": False}
+    me = my_club(user, db); mm = community.membership(db, me.id)
+    out = []
+    for a in db.scalars(select(models.Alliance)).all():
+        v = _ally_view(db, a); v["score"] = sum(max(0, 5 - x["level"]) * 10 + x["points"] for x in v["members"]); out.append(v)
+    out.sort(key=lambda v: (-v["score"], v["name"]))
+    return {"available": True, "mine": next((v for v in out if mm and v["id"] == mm.alliance_id), None),
+            "list": [{"id": v["id"], "name": v["name"], "n": v["n"], "max": v["max"], "score": v["score"]} for v in out[:30]]}
+
+
+@app.post("/alliances", status_code=201)
+def alliance_create(body: AllyIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    if config.OFFLINE: raise HTTPException(409, "online_only")
+    try: a = community.create(db, my_club(user, db), body.name)
+    except community.CommunityError as e: raise _ce(e)
+    return {"id": a.id}
+
+
+@app.post("/alliances/{aid}/join")
+def alliance_join(aid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    try: community.join(db, my_club(user, db), aid)
+    except community.CommunityError as e: raise _ce(e)
+    return {"ok": True}
+
+
+@app.post("/alliances/leave")
+def alliance_leave(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    try: community.leave(db, my_club(user, db))
+    except community.CommunityError as e: raise _ce(e)
+    return {"ok": True}
+
+
+@app.post("/alliances/kick/{club_id}")
+def alliance_kick(club_id: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    try: community.kick(db, my_club(user, db), club_id)
+    except community.CommunityError as e: raise _ce(e)
+    return {"ok": True}
+
+
+# ---- oyuncu gorunum veritabani ----
+@app.get("/looks")
+def looks_photos(ids: str = "", user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    try: want = [int(x) for x in ids.split(",") if x][:80]
+    except ValueError: raise HTTPException(422, "bad_ids")
+    rows = db.scalars(select(models.PlayerLook).where(models.PlayerLook.player_id.in_(want), models.PlayerLook.photo.is_not(None))).all() if want else []
+    return {"photos": {r.player_id: r.photo for r in rows}}
+
+
+@app.post("/admin/looks/generate", dependencies=[Depends(admin_only)])
+def admin_looks_generate(db: Session = Depends(get_db)):
+    have = {r.player_id: r for r in db.scalars(select(models.PlayerLook)).all()}
+    n = 0
+    for p in db.scalars(select(models.Player)).all():
+        d = looks.row(p); r = have.get(p.id)
+        if r is None: db.add(models.PlayerLook(player_id=p.id, look=d["look"], prompt=d["prompt"])); n += 1
+        else: r.look = d["look"]; r.prompt = d["prompt"]
+    db.commit(); return {"created": n, "total": len(have) + n}
+
+
+@app.get("/admin/looks/export", dependencies=[Depends(admin_only)])
+def admin_looks_export(db: Session = Depends(get_db)):
+    import csv, io
+    buf = io.StringIO(); w = csv.writer(buf); w.writerow(["player_id", "name", "position", "age", "prompt", "photo"])
+    for r, p in db.execute(select(models.PlayerLook, models.Player).join(models.Player, models.Player.id == models.PlayerLook.player_id).order_by(models.PlayerLook.player_id)).all():
+        w.writerow([p.id, p.name, p.position, p.age, r.prompt, r.photo or ""])
+    return Response(buf.getvalue(), media_type="text/csv; charset=utf-8")
+
+
+class PhotoIn(BaseModel):
+    photo: str | None = Field(default=None, max_length=300)
+
+
+@app.put("/admin/looks/{player_id}", dependencies=[Depends(admin_only)])
+def admin_looks_photo(player_id: int, body: PhotoIn, db: Session = Depends(get_db)):
+    if body.photo and not body.photo.startswith(("https://", "/")): raise HTTPException(422, "bad_photo")
+    p = db.get(models.Player, player_id)
+    if not p: raise HTTPException(404, "no_player")
+    r = db.get(models.PlayerLook, player_id)
+    if r is None:
+        d = looks.row(p); r = models.PlayerLook(player_id=player_id, look=d["look"], prompt=d["prompt"]); db.add(r)
+    r.photo = body.photo or None; db.commit(); return {"ok": True}
+
+
+# ---- oyuncu gorsel motoru ----
+@app.get("/visuals/manifest")
+def visuals_manifest(ids: str = "", user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    try: want = [int(x) for x in ids.split(",") if x][:80]
+    except ValueError: raise HTTPException(422, "bad_ids")
+    rows = db.scalars(select(models.PlayerVisual).where(models.PlayerVisual.player_id.in_(want), models.PlayerVisual.status == "approved")).all() if want else []
+    out = visuals.spec(); out["players"] = {r.player_id: {"v": r.visual_version, **r.manifest} for r in rows}
+    return out
+
+
+class VisualIn(BaseModel):
+    visual_version: int = Field(default=1, ge=1, le=999)
+    status: str = "approved"
+    manifest: dict = Field(default_factory=dict)
+
+
+@app.put("/admin/visuals/{player_id}", dependencies=[Depends(admin_only)])
+def admin_visual_put(player_id: int, body: VisualIn, db: Session = Depends(get_db)):
+    if body.status not in ("draft", "approved"): raise HTTPException(422, "bad_status")
+    for k in ("base", "model3d"):
+        v = body.manifest.get(k)
+        if v is not None and not (isinstance(v, str) and v.startswith(("https://", "/"))): raise HTTPException(422, "bad_url")
+    if not db.get(models.Player, player_id): raise HTTPException(404, "no_player")
+    r = db.get(models.PlayerVisual, player_id)
+    if r is None: r = models.PlayerVisual(player_id=player_id); db.add(r)
+    r.visual_version = body.visual_version; r.status = body.status; r.manifest = body.manifest; db.commit(); return {"ok": True}
+
+
+@app.delete("/admin/visuals/{player_id}", dependencies=[Depends(admin_only)])
+def admin_visual_del(player_id: int, db: Session = Depends(get_db)):
+    r = db.get(models.PlayerVisual, player_id)
+    if r: db.delete(r); db.commit()
+    return {"ok": True}
+
+
+# ---- kullanici turnuvasi ----
+class TourIn(BaseModel):
+    name: str = Field(min_length=3, max_length=32)
+    size: int = 8
+
+
+def _te(e): return HTTPException(409 if str(e) not in ("bad_name", "bad_size") else 422, str(e))
+
+
+@app.get("/tournaments")
+def tournaments(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    if config.OFFLINE: return {"available": False}
+    me = my_club(user, db); utourney.expire_open(db); db.commit()
+    mine = utourney.active_for(db, me.id)
+    last = db.scalars(select(models.UserTournament).where(models.UserTournament.status == "done").order_by(models.UserTournament.id.desc()).limit(5)).all()
+    opn = db.scalars(select(models.UserTournament).where(models.UserTournament.status == "open").order_by(models.UserTournament.id.desc()).limit(20)).all()
+    nm = lambda c: db.get(models.Club, c).name
+    return {"available": True, "mine": utourney.view(db, mine, me.id) if mine else None,
+            "open": [{"id": t.id, "name": t.name, "size": t.size, "n": len(utourney.entries(db, t.id)), "creator": nm(t.creator_club_id)} for t in opn],
+            "done": [{"id": t.id, "name": t.name, "champion": nm(t.champion_club_id)} for t in last]}
+
+
+@app.get("/tournaments/{tid}")
+def tournament_get(tid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    t = db.get(models.UserTournament, tid)
+    if not t: raise HTTPException(404, "no_tournament")
+    return utourney.view(db, t, my_club(user, db).id)
+
+
+@app.post("/tournaments", status_code=201)
+def tournament_create(body: TourIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    try: t = utourney.create(db, my_club(user, db), body.name, body.size)
+    except utourney.TourneyError as e: raise _te(e)
+    return {"id": t.id}
+
+
+@app.post("/tournaments/{tid}/join")
+def tournament_join(tid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    try: t = utourney.join(db, my_club(user, db), tid)
+    except utourney.TourneyError as e: raise _te(e)
+    return {"status": t.status}
+
+
+@app.post("/tournaments/{tid}/leave")
+def tournament_leave(tid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    try: utourney.leave(db, my_club(user, db), tid)
+    except utourney.TourneyError as e: raise _te(e)
+    return {"ok": True}
+
+
+# ---- arkadaslar ----
+@app.get("/friends")
+def friends_list(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    if config.OFFLINE: return {"available": False, "friends": []}
+    out = []
+    for f in db.scalars(select(models.Friendship).where(models.Friendship.user_id == user.id).order_by(models.Friendship.id)).all():
+        c = db.get(models.Club, f.club_id)
+        if not c or c.owner_id is None: continue
+        out.append({"club_id": c.id, "club": c.name, "league": db.get(models.League, c.league_id).name, "status": activity.status(activity.last_seen(db, c.owner_id))})
+    return {"available": True, "friends": out}
+
+
+@app.post("/friends/{club_id}", status_code=201)
+def friend_add(club_id: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    if config.OFFLINE: raise HTTPException(409, "online_only")
+    me = my_club(user, db); c = db.get(models.Club, club_id)
+    if not c or c.owner_id is None or c.id == me.id: raise HTTPException(404, "no_peer")
+    if db.scalar(select(models.Friendship.id).where(models.Friendship.user_id == user.id, models.Friendship.club_id == club_id)): return {"ok": True}
+    if len(db.scalars(select(models.Friendship.id).where(models.Friendship.user_id == user.id)).all()) >= 50: raise HTTPException(409, "friends_full")
+    db.add(models.Friendship(user_id=user.id, club_id=club_id)); db.commit(); return {"ok": True}
+
+
+@app.delete("/friends/{club_id}")
+def friend_del(club_id: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    db.execute(delete(models.Friendship).where(models.Friendship.user_id == user.id, models.Friendship.club_id == club_id)); db.commit(); return {"ok": True}
+
+
+# ---- hazirlik maci ----
+def _fr_err(e): return HTTPException(409, str(e))
+
+
+@app.get("/friendlies")
+def friendlies(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    if config.OFFLINE: return {"available": False}
+    me = my_club(user, db); friendly.expire_old(db); db.commit()
+    name = lambda cid: (db.get(models.Club, cid).name if db.get(models.Club, cid) else "?")
+    chs = db.scalars(select(models.FriendlyChallenge).where(models.FriendlyChallenge.status == "pending",
+                     or_(models.FriendlyChallenge.from_club_id == me.id, models.FriendlyChallenge.to_club_id == me.id)).order_by(models.FriendlyChallenge.id.desc())).all()
+    ms = db.scalars(select(models.Match).where(models.Match.kind == "friendly", or_(models.Match.home_id == me.id, models.Match.away_id == me.id))
+                    .order_by(models.Match.kickoff_utc.desc()).limit(15)).all()
+    return {"available": True,
+            "incoming": [{"id": c.id, "club_id": c.from_club_id, "club": name(c.from_club_id)} for c in chs if c.to_club_id == me.id],
+            "outgoing": [{"id": c.id, "club_id": c.to_club_id, "club": name(c.to_club_id)} for c in chs if c.from_club_id == me.id],
+            "matches": [{"id": m.id, "home": name(m.home_id), "away": name(m.away_id), "home_id": m.home_id, "kickoff_utc": m.kickoff_utc.isoformat() + "Z", "status": m.status,
+                         "home_goals": m.home_goals, "away_goals": m.away_goals} for m in ms]}
+
+
+@app.post("/friendlies/challenge/{club_id}", status_code=201)
+def friendly_challenge(club_id: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    try: ch = friendly.challenge(db, my_club(user, db), club_id)
+    except friendly.FriendlyError as e: raise _fr_err(e)
+    return {"id": ch.id}
+
+
+@app.post("/friendlies/{cid}/accept")
+def friendly_accept(cid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    ch = db.get(models.FriendlyChallenge, cid)
+    if not ch: raise HTTPException(404, "no_challenge")
+    try: m = friendly.accept(db, my_club(user, db), ch)
+    except friendly.FriendlyError as e: raise _fr_err(e)
+    return {"match_id": m.id, "kickoff_utc": m.kickoff_utc.isoformat() + "Z"}
+
+
+@app.post("/friendlies/{cid}/decline")
+def friendly_decline(cid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    ch = db.get(models.FriendlyChallenge, cid); me = my_club(user, db)
+    if not ch or ch.status != "pending" or me.id not in (ch.to_club_id, ch.from_club_id): raise HTTPException(404, "no_challenge")
+    if ch.to_club_id == me.id:
+        ch.status = "declined"; scheduler.notify(db, ch.from_club_id, "friendly_result", {"club": me.name, "ok": False})
+    else: ch.status = "cancelled"
+    db.commit(); return {"ok": True}
 
 
 class HireIn(BaseModel):
@@ -1028,10 +1565,12 @@ class HireIn(BaseModel):
 
 
 @app.post("/club/staff/hire")
+@finance.cat("facility")
 def staff_hire(body: HireIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     c = my_club(user, db); season = db.get(models.League, c.league_id).season
     if body.role not in infra.ROLES: raise HTTPException(404, "unknown_role")
-    cand = next((x for x in infra.candidates(c, season)[body.role] if x["tier"] == body.tier), None)
+    lv = {r: infra.role_level(db, c, r) for r in infra.ROLES}
+    cand = next((x for x in infra.candidates(c, season, lv)[body.role] if x["tier"] == body.tier), None)
     if not cand: raise HTTPException(404, "unknown_tier")
     fee = cand["wage"] * 0.5
     if c.balance < fee: raise HTTPException(409, "insufficient_funds")
@@ -1067,6 +1606,65 @@ def set_training(body: TrainingIn, user: models.User = Depends(current_user), db
     return {"focus": c.training_focus}
 
 
+def _sponsor_view(db, c):
+    lg = db.get(models.League, c.league_id); n = config.LEAGUE_SIZE * 2 - 2; base = config.ECON["sponsor_season"] * economy.level_factor(lg.level if hasattr(lg, "level") else 1) / n
+    d = economy.active_deal(db, c)
+    est = lambda k: round(n * base * (config.SPON[k]["fixed"] + config.SPON[k]["win"] * config.SPON_EXPECTED_WIN))
+    offers = [] if d else [{"kind": k, "name": v["name"], "seasons": v["seasons"], "per_match": round(base * v["fixed"], 1), "per_win": round(base * v["win"], 1), "est_season": est(k), "note": v["note"]} for k, v in config.SPON.items()]
+    earned = sum(e.amount for e in db.scalars(select(models.FinanceEntry).where(models.FinanceEntry.club_id == c.id, models.FinanceEntry.season == lg.season, models.FinanceEntry.category == "sponsor")).all())
+    cur = None if not d else {"kind": d.kind, "name": config.SPON.get(d.kind, {}).get("name", d.kind), "per_match": round(base * d.fixed, 1), "per_win": round(base * d.win, 1), "left": d.season_from + d.seasons - lg.season, "seasons": d.seasons}
+    return {"current": cur, "offers": offers, "earned_season": round(earned, 1), "default_per_match": round(base, 1), "expected_win": config.SPON_EXPECTED_WIN, "season": lg.season}
+
+
+@app.get("/club/sponsor")
+def club_sponsor(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    return _sponsor_view(db, my_club(user, db))
+
+
+class SponsorIn(BaseModel):
+    kind: str = Field(pattern="^(fixed|perf|long)$")
+
+
+@app.post("/club/sponsor/accept")
+def club_sponsor_accept(body: SponsorIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); lg = db.get(models.League, c.league_id)
+    if economy.active_deal(db, c): raise HTTPException(409, "sponsor_active")
+    v = config.SPON[body.kind]
+    db.add(models.SponsorDeal(club_id=c.id, kind=body.kind, season_from=lg.season, seasons=v["seasons"], fixed=v["fixed"], win=v["win"])); db.commit()
+    return _sponsor_view(db, c)
+
+
+class IntensityIn(BaseModel):
+    intensity: str = Field(pattern="^(light|normal|heavy)$")
+
+
+@app.put("/club/training/intensity")
+def set_training_intensity(body: IntensityIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); tp = db.get(models.TrainingPlan, c.id)
+    if tp is None: tp = models.TrainingPlan(club_id=c.id); db.add(tp)
+    tp.intensity = body.intensity; db.commit()
+    return {"intensity": tp.intensity}
+
+
+@app.get("/club/training/report")
+def training_report(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    """Antrenman ekrani: program (odak + yuk), kondisyon ozeti ve sezon sonu gelisim gecmisi."""
+    c = my_club(user, db)
+    ps = db.scalars(select(models.Player).where(models.Player.club_id == c.id)).all()
+    cond = [{"id": p.id, "name": p.name, "position": p.position, "age": p.age, "condition": round(p.condition, 1), "injured": p.injured_matches or 0, "minutes": p.minutes,
+             "ovr": round(economy.ovr(p.position, p.abilities), 1)} for p in ps]
+    names = {p.id: p.name for p in ps}
+    logs = db.scalars(select(models.PlayerDevLog).where(models.PlayerDevLog.club_id == c.id).order_by(models.PlayerDevLog.season.desc(), models.PlayerDevLog.id)).all()
+    hist = {}
+    for l in logs:
+        d = l.ovr_after - l.ovr_before
+        hist.setdefault(l.season, []).append({"player_id": l.player_id, "name": names.get(l.player_id, "Ayrılan oyuncu"), "age": l.age, "before": l.ovr_before, "after": l.ovr_after, "delta": round(d, 1),
+                                              "top": sorted(l.changes.items(), key=lambda kv: -abs(kv[1]))[:3]})
+    return {"focus": c.training_focus, "intensity": development.intensity(db, c.id), "effects": config.TRAIN, "squad": cond,
+            "avg_condition": round(sum(x["condition"] for x in cond) / max(1, len(cond)), 1),
+            "history": [{"season": s, "players": sorted(v, key=lambda x: -x["delta"])} for s, v in hist.items()]}
+
+
 # ---------- kita turnuvalari ----------
 def _comp_out(db, comp: models.Competition, me: int | None) -> dict:
     names = {c.id: c.name for c in db.scalars(select(models.Club).where(models.Club.id.in_(
@@ -1078,7 +1676,7 @@ def _comp_out(db, comp: models.Competition, me: int | None) -> dict:
                        for e in continental._group_table(db, comp, g)])
     ms = db.scalars(select(models.Match).where(models.Match.comp_id == comp.id).order_by(models.Match.kickoff_utc, models.Match.id)).all()
     return {"id": comp.id, "tier": comp.tier, "season": comp.season, "stage": comp.stage, "champion_id": comp.champion_id, "groups": groups,
-            "matches": [{"id": m.id, "stage": m.stage, "leg": m.leg, "home": names.get(m.home_id), "away": names.get(m.away_id),
+            "matches": [{"id": m.id, "stage": m.stage, "leg": m.leg, "home": names.get(m.home_id), "away": names.get(m.away_id), "home_id": m.home_id, "away_id": m.away_id,
                          "kickoff_utc": m.kickoff_utc.isoformat() + "Z", "status": m.status, "score": [m.home_goals, m.away_goals],
                          "winner": (m.state or {}).get("winner")} for m in ms]}
 

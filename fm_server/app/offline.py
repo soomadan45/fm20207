@@ -108,6 +108,7 @@ def advance(db: Session, user: models.User) -> dict:
 class NewGameIn(BaseModel):
     club_name: str = Field(min_length=2, max_length=40)
     region: str = "TR"
+    area: int | None = None
     force: bool = False
 
 
@@ -134,7 +135,7 @@ def mount(app, current_user, get_db, my_club):
         user = models.User(email="oyuncu@yerel", password_hash=security.hash_password("yerel-" + str(id(db))), language=config.REGIONS[body.region]["language"])
         db.add(user); db.commit()
         lg.seed_region(db, body.region, SP_START + timedelta(days=3))
-        club = lg.claim_club(db, user, body.region, body.club_name)
+        club = lg.claim_club(db, user, body.region, body.club_name, body.area)
         reg = db.scalar(select(models.Region).where(models.Region.code == body.region))
         cup.ensure_cup(db, reg, 1, SP_START + timedelta(days=3))
         db.commit()

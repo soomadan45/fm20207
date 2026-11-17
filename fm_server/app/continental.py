@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from . import config, models, economy
 from .generator import make_squad
+from . import finance
 
 C = config.CONT
 STAGE_ORDER = ["group", "r16", "qf", "sf", "final", "done"]
@@ -128,6 +129,7 @@ def create_competition(db: Session, region: models.Region, season: int, season_s
 def G() -> float: return config.ECON["tv_season"]
 
 
+@finance.cat("continental")
 def _pay(db, comp, entry: models.CompEntry, g: float):
     club = db.get(models.Club, entry.club_id)
     if club.owner_id is None or g <= 0: return 0.0
@@ -140,6 +142,7 @@ def _pay(db, comp, entry: models.CompEntry, g: float):
 
 
 # ---------- mac sonrasi ----------
+@finance.cat("continental")
 def on_match_finished(db: Session, m: models.Match):
     comp = db.get(models.Competition, m.comp_id)
     pay = C["pay"][comp.tier]

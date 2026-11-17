@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from . import clock, config, models, economy
+from . import finance
 
 M = config.MARKET
 
@@ -14,6 +15,12 @@ class MarketError(Exception):
 
 def window_open(db: Session, club: models.Club) -> bool:
     return db.get(models.League, club.league_id).status == "ready"
+
+
+def record(db, club, kind, p, fee=0.0, other="", season=1, wage=0.0):
+    """Insan kulupleri icin transfer gecmisi satiri (yapay zeka kulupleri kaydedilmez)."""
+    if club is None or club.owner_id is None: return
+    db.add(models.TransferRecord(club_id=club.id, season=season, kind=kind, player_id=p.id, player_name=p.name, position=p.position, age=p.age, other=other[:64], fee=round(fee, 1), wage=round(wage, 1)))
 
 
 def squad(db, club_id):
@@ -85,6 +92,8 @@ def place_bid(db: Session, club: models.Club, lid: int, amount: float, role: str
     if club.balance < 0: raise MarketError("financial_crisis")
     if role not in ("core", "rotation") or not (config.ECON["contract_years"][0] <= years <= config.ECON["contract_years"][1]): raise MarketError("bad_contract")
     if amount > club.balance: raise MarketError("insufficient_funds")
+    pl = db.get(models.Player, L.player_id)
+    if not config.OFFLINE and pl and amount > config.BID_MAX_VALUE_MULT * max(1.0, economy.market_value(pl.position, pl.abilities, pl.age, pl.potential)): raise MarketError("bid_too_high")
     if len(squad(db, club.id)) >= M["squad_max"]: raise MarketError("squad_full")
     top = db.scalars(select(models.Bid).where(models.Bid.listing_id == lid).order_by(models.Bid.amount.desc())).first()
     floor = L.min_price if top is None else top.amount * (1 + M["min_raise"])
@@ -106,6 +115,7 @@ def sign_free_agent(db: Session, club: models.Club, pid: int, role: str, years: 
     cap = M["fa_wage_cap"] * economy.league_median_bill(db, club.league_id)
     if economy.season_wage_bill(db, club.id) + wage > cap: raise MarketError("wage_cap")
     add_to_club(db, p, club, season, wage, years, role)
+    record(db, club, "free", p, 0, "Serbest", season, wage)
     return wage
 
 
@@ -119,6 +129,7 @@ def renew_contract(db: Session, club: models.Club, pid: int, years: int, role: s
     return p.wage
 
 
+@finance.cat("transfer")
 def release_player(db: Session, club: models.Club, pid: int, season: int):
     p = db.get(models.Player, pid)
     if not p or p.club_id != club.id: raise MarketError("not_your_player")
@@ -126,9 +137,11 @@ def release_player(db: Session, club: models.Club, pid: int, season: int):
     fee = p.wage * max(0, p.contract_until - season + 1) * M["release_cost"]
     if fee > club.balance: raise MarketError("insufficient_funds")
     club.balance -= fee; remove_from_club(db, p)
+    record(db, club, "release", p, fee, "Serbest", season)
     return fee
 
 
+@finance.cat("transfer")
 def close_listing(db: Session, L: models.Listing):
     """Kapanis: en yuksek odenebilir teklif kazanir; yoksa insan satici icin garanti alici (ai_floor)."""
     p = db.get(models.Player, L.player_id)
@@ -145,6 +158,8 @@ def close_listing(db: Session, L: models.Listing):
         if seller is not None: seller.balance += b.amount
         remove_from_club(db, p)
         add_to_club(db, p, buyer, L.season, economy.wage_for(p, b.role), b.years, b.role)
+        record(db, buyer, "buy", p, b.amount, seller.name if seller else "Serbest", L.season, p.wage)
+        record(db, seller, "sell", p, b.amount, buyer.name, L.season)
         L.status, L.final_price, L.buyer_club_id = "sold", b.amount, buyer.id
         _notify(db, buyer.id, "auction_won", {"listing_id": L.id, "player_id": p.id, "price": round(b.amount, 1)})
         if seller is not None: _notify(db, seller.id, "player_sold", {"player_id": p.id, "price": round(b.amount, 1)})
@@ -157,6 +172,7 @@ def close_listing(db: Session, L: models.Listing):
         except MarketError:
             L.status = "unsold"; p.listed = False; return L
         seller.balance += price; remove_from_club(db, p)
+        record(db, seller, "sell", p, price, "Serbest havuz", L.season)
         L.status, L.final_price = "sold_ai", price
         _notify(db, seller.id, "player_sold", {"player_id": p.id, "price": price})
         # oyuncu serbest havuza duser (club_id=None) ve sezon ici serbest oyuncu olarak imzalanabilir

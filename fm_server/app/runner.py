@@ -2,7 +2,7 @@
 import json, os, random
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from . import config, models, economy, continental, cup, tactics, coach, infra, club_life, discipline, ops, events, clock
+from . import development, config, models, economy, continental, cup, tactics, coach, infra, club_life, discipline, ops, events, clock
 from .engine import TeamSetup, play_half, player_rating
 
 FORM_COUNTS = {"4-4-2": (4, 4, 2), "4-3-3": (4, 3, 3), "3-5-2": (3, 5, 2), "4-5-1": (4, 5, 1)}
@@ -12,7 +12,8 @@ def _pdict(p: models.Player) -> dict:
     return {"id": p.id, "name": p.name, "position": p.position, "abilities": p.abilities,
             "personality": p.personality, "traits": p.traits,
             "condition": max(0.0, min(100.0, p.condition + 2.0 * p.form)) if p.form else p.condition,   # moral: -5..+5 -> +-10 kosul
-            "bonus": config.DEV["bonus_academy"] if p.origin == "academy" else 0.0}
+            "bonus": config.DEV["bonus_academy"] if p.origin == "academy" else 0.0,
+            "_cond0": p.condition}
 
 
 def auto_lineup(players: list[models.Player], formation="4-4-2", banned=()) -> list[int]:
@@ -66,6 +67,9 @@ def build_setup(db: Session, club: models.Club, starters: list[int] | None = Non
             role = tac["roles"].get(str(d["id"])) or tactics.DEFAULT_ROLE[d["position"]]
             d["role_mult"] = tactics.role_mult(tactics.role_fit(d["abilities"], role))
             d["instr_mult"] = tactics.instr_mult(tac["instructions"].get(str(d["id"]), "balanced"), d["position"])
+        inf0 = infra.get(db, club); F0 = config.FITNESS            # mac ici sakatlik olasiligi (mac basina risk / 30 evre)
+        for d in xi:
+            d["inj_p"] = (F0["inj_base"] + F0["inj_fat"] * (100 - max(F0["floor"], d["_cond0"] + F0["play"])) / 60) * infra.injury_risk_mult(inf0) * config.TRAIN[development.intensity(db, club.id)]["inj"] / (2 * config.ENGINE["phases_per_half"])
         ts.ti = tactics.clean_team(tac.get("team")); ts.fx = tactics.team_effects(xi, ts.ti)
         ts.tact = tactics.team_mult(tactics.style_fit(xi, tac["style"]), club.familiarity)
         ments = [d["personality"]["football_mentality"] for d in xi]
@@ -122,7 +126,7 @@ def run_half1(db: Session, match: models.Match) -> dict:
     if not light: _store(match.id, 1, ev)
     match.state = {"g1": _goal_list(ev), "home": {"starters": hx, "formation": hs.formation, "commands": hs.commands, "tac": lk["home"]["tac"]},
                    "away": {"starters": ax, "formation": as_.formation, "commands": as_.commands, "tac": lk["away"]["tac"]},
-                   "h1": ev["score_after"], "ref": ref, "d1": ev["discipline"]}
+                   "h1": ev["score_after"], "ref": ref, "d1": ev["discipline"], "s1": _half_summary(ev)}
     match.status = "halftime"
     db.commit()
     return ev
@@ -155,11 +159,17 @@ def run_half2(db: Session, match: models.Match) -> dict:
     ev = play_half(hs, as_, 2, match.seed, score=tuple(match.state["h1"]), style=style, light=light, ref=ref, prior=match.state.get("d1"))
     if not light: _store(match.id, 2, ev)
     match.home_goals, match.away_goals = ev["score_after"]
-    match.state = {**match.state, "final_starters": {"home": hx, "away": ax}}
-    _record_stats(db, match, home, away, hx, ax, match.state.get("g1", []) + _goal_list(ev))
-    _record_ratings(db, match, home, away, ev)
+    match.state = {**match.state, "final_starters": {"home": hx, "away": ax}, "injured": (ev.get("discipline") or {}).get("injured", [])}
+    if match.kind != "friendly":
+        _record_stats(db, match, home, away, hx, ax, match.state.get("g1", []) + _goal_list(ev))
+        _record_ratings(db, match, home, away, ev)
+    if match.kind == "league":
+        s2 = _half_summary(ev); s1 = match.state.get("s1") or {}
+        _record_league_stats(db, match, home, away, hx, ax, match.state.get("g1", []) + _goal_list(ev), s1, s2)
+        add = lambda k: {s: (s1.get(k) or {}).get(s, 0) + s2[k][s] for s in ("home", "away")}
+        match.state = {**match.state, "ms": {"poss": add("poss"), "shots": add("shots"), "sot": add("sot")}}
     match.status = "finished"
-    discipline.after_match(db, home, away, ev)
+    if match.kind != "friendly": discipline.after_match(db, home, away, ev)
     _after_match(db, match, home, away, hx, ax)
     db.commit()
     return ev
@@ -168,17 +178,80 @@ def run_half2(db: Session, match: models.Match) -> dict:
 def _record_ratings(db, match, home, away, ev2):
     """Insan kuluplerinin oyunculari icin mac puani + hareket istatistikleri (AI-AI maclarinda tutulmaz)."""
     from . import rating
-    if _light(home, away) or (home.owner_id is None and away.owner_id is None): return
+    if _light(home, away) or (home.owner_id is None and away.owner_id is None and match.kind != "league"): return
     ev1 = None
     try:
         with open(event_path(match.id, 1)) as f: ev1 = json.load(f)
     except Exception: pass
     res = rating.rate_match([ev1, ev2], match.home_goals, match.away_goals)
-    owners = {"home": home if home.owner_id is not None else None, "away": away if away.owner_id is not None else None}
+    # online: lig maclarinda AI kuluplerinin oyunculari da puanlanir (lig istatistikleri: puan ortalamasi, macin adami); cevrimdisi: yalniz insan kulubu
+    owners = {"home": home if (home.owner_id is not None or not config.OFFLINE) else None, "away": away if (away.owner_id is not None or not config.OFFLINE) else None}
     for pid, o in res.items():
         club = owners.get(o["side"])
         if club is None: continue
         db.add(models.PlayerMatchRating(match_id=match.id, player_id=pid, club_id=club.id, season=match.season, rating=o["rating"], stats=o["stats"]))
+
+
+def _half_summary(ev: dict) -> dict:
+    """Yari ozeti (lig istatistigi icin): kurtaris sayisi (savunan tarafa gore) ve kart alan oyuncular."""
+    saves = {"home": 0, "away": 0}; yel, red = [], []
+    poss = {"home": 0, "away": 0}; shots = {"home": 0, "away": 0}; sot = {"home": 0, "away": 0}
+    for p in ev["phases"]:
+        poss[p["possession"]] += 1
+        if p["outcome"] != "none": shots[p["possession"]] += 1
+        if p["outcome"] in ("goal", "save"): sot[p["possession"]] += 1
+        if p["outcome"] == "save": saves["away" if p["possession"] == "home" else "home"] += 1
+        for d in p.get("disc") or []:
+            if d["type"] == "yellow": yel.append(d["player"]["id"])
+            elif d["type"] == "second_yellow": yel.append(d["player"]["id"]); red.append(d["player"]["id"])
+            elif d["type"] == "red": red.append(d["player"]["id"])
+    return {"saves": saves, "yel": yel, "red": red, "poss": poss, "shots": shots, "sot": sot}
+
+
+def _record_league_stats(db, match, home, away, hx, ax, goals, s1, s2):
+    """TUM lig maclari icin oyuncu istatistigi (gol, asist, kurtaris, gol yememe, kart). AI-AI maclari dahil."""
+    s1 = s1 or {"saves": {"home": 0, "away": 0}, "yel": [], "red": []}
+    first = {"home": set(match.state["home"]["starters"]), "away": set(match.state["away"]["starters"])}
+    ids = set(hx) | set(ax) | first["home"] | first["away"] | {g[0] for g in goals} | {g[1] for g in goals if g[1]} | set(s1["yel"]) | set(s2["yel"]) | set(s1["red"]) | set(s2["red"])
+    pl = {p.id: p for p in db.scalars(select(models.Player).where(models.Player.id.in_(ids))).all()}
+    side_of = {}
+    for side, xi, club in (("home", set(hx) | first["home"], home), ("away", set(ax) | first["away"], away)):
+        for pid in xi: side_of[pid] = (side, club)
+    for pid, p in pl.items():
+        if pid not in side_of and p.club_id in (home.id, away.id): side_of[pid] = ("home" if p.club_id == home.id else "away", home if p.club_id == home.id else away)
+    have = {r.player_id: r for r in db.scalars(select(models.LeagueStat).where(models.LeagueStat.league_id == match.league_id, models.LeagueStat.season == match.season, models.LeagueStat.player_id.in_(ids))).all()}
+    rows = {}
+    def row(pid):
+        if pid not in rows and pid in pl and pid in side_of:
+            club = side_of[pid][1]
+            r = have.get(pid)
+            if not r:
+                r = models.LeagueStat(league_id=match.league_id, season=match.season, player_id=pid, player_name=pl[pid].name, position=pl[pid].position,
+                                      club_id=club.id, club_name=club.name, apps=0, goals=0, assists=0, saves=0, clean_sheets=0, yellow=0, red=0); db.add(r)
+            else: r.club_id = club.id; r.club_name = club.name; r.position = pl[pid].position
+            rows[pid] = r
+        return rows.get(pid)
+    for side, xi, conceded in (("home", hx, match.away_goals), ("away", ax, match.home_goals)):
+        gks = [pid for pid in xi if pid in pl and pl[pid].position == "GK"]
+        for pid in set(xi) | first[side]:
+            r = row(pid)
+            if r: r.apps += 1
+        if gks:
+            r = row(gks[0])
+            if r:
+                r.saves += s1["saves"][side] + s2["saves"][side]
+                if conceded == 0: r.clean_sheets += 1
+    for sc, asst in goals:
+        r = row(sc)
+        if r: r.goals += 1
+        r = row(asst) if asst else None
+        if r: r.assists += 1
+    for pid in s1["yel"] + s2["yel"]:
+        r = row(pid)
+        if r: r.yellow += 1
+    for pid in s1["red"] + s2["red"]:
+        r = row(pid)
+        if r: r.red += 1
 
 
 def _goal_list(ev: dict) -> list:
@@ -212,6 +285,7 @@ def _after_match(db, match, home, away, hx, ax):
     F, B = config.FITNESS, config.BOND
     is_league = match.kind == "league"
     is_cont = match.kind == "cont"
+    is_fr = match.kind == "friendly"
     rng = random.Random(match.seed + 7)
     st = {s.club_id: s for s in db.scalars(select(models.Standing).where(
         models.Standing.league_id == match.league_id, models.Standing.season == match.season,
@@ -224,13 +298,14 @@ def _after_match(db, match, home, away, hx, ax):
         else: s.lost += 1
     for club, xi in ((home, hx), (away, ax)):
         inf = infra.get(db, club) if club.owner_id is not None else None
+        tr = config.TRAIN[development.intensity(db, club.id)] if club.owner_id is not None else config.TRAIN["normal"]
         players = db.scalars(select(models.Player).where(models.Player.club_id == club.id)).all()
         played = set(xi)
         for p in players:
             was_injured = p.injured_matches > 0
-            if p.injured_matches > 0:
+            if p.injured_matches > 0 and not is_fr:
                 p.injured_matches -= 1
-            delta = F["play"] if p.id in played else 0.0
+            delta = F["play"] * (0.5 if is_fr else 1.0) if p.id in played else 0.0
             if p.id in played and club.owner_id is not None:      # tempo/pres yorgunlugu
                 tm = ((match.state.get("home" if club.id == match.home_id else "away", {}).get("tac") or {}).get("team")) or {}
                 fat = tactics.team_effects([{"position": "MID", "abilities": {}}], tm)["fat"]
@@ -240,15 +315,18 @@ def _after_match(db, match, home, away, hx, ax):
                 if ins in ("attack", "press"): delta -= config.TACT["instr_cond_cost"]
             if p.form and club.owner_id is not None:   # moral zamanla sifira doner
                 p.form = 0.0 if abs(p.form) < 0.2 else round(p.form * 0.8, 2)
-            p.condition = max(F["floor"], min(100.0, p.condition + delta + (config.CONT["rec"] if is_cont else F["rec"]) + (infra.recovery_bonus(inf) if inf else 0.0)))
-            if p.id in played and not was_injured:
+            p.condition = max(F["floor"], min(100.0, p.condition + delta + (config.CONT["rec"] if is_cont else F["rec"]) + (infra.recovery_bonus(inf) if inf else 0.0) + tr["rec"]))
+            if p.id in played and not was_injured and not is_fr:
                 p.minutes += 90
-                risk = (F["inj_base"] + F["inj_fat"] * (100 - p.condition) / 60) * (infra.injury_risk_mult(inf) if inf else 1.0)
-                if rng.random() < risk:
-                    p.injured_matches = infra.injury_len(inf, F["inj_len"]) if inf else F["inj_len"]
+                risk = (F["inj_base"] + F["inj_fat"] * (100 - p.condition) / 60) * (infra.injury_risk_mult(inf) if inf else 1.0) * tr["inj"]
+                hit = rng.random() < risk
+                if club.owner_id is None and hit:           # yapay zeka: eskisi gibi zar
+                    p.injured_matches = F["inj_len"]
+            if club.owner_id is not None and not was_injured and not is_fr and p.id in (match.state.get("injured") or []):    # insan kulubu: macta gorulen sakatlik
+                p.injured_matches = infra.injury_len(inf, F["inj_len"]) if inf else F["inj_len"]
         if club.owner_id is not None:
             tactics.gain_familiarity(club)
-            _update_bonds(db, club, players, played, is_cont)
+            if not is_fr: _update_bonds(db, club, players, played, is_cont)
             if is_league:
                 lvl = db.get(models.League, match.league_id).level
                 pts = st[club.id].points if club.id in st else 0
@@ -262,6 +340,9 @@ def _after_match(db, match, home, away, hx, ax):
         if club.owner_id is not None:
             mg, og = (match.home_goals, match.away_goals) if side == "home" else (match.away_goals, match.home_goals)
             coach.on_match_finished(db, match, club, side, mg, og, xi_)
+    if match.kind == "friendly":
+        from . import utourney
+        utourney.on_match_finished(db, match)
     if is_cont:
         if db.get(models.Competition, match.comp_id).tier == "KUP": cup.on_match_finished(db, match)
         else: continental.on_match_finished(db, match)

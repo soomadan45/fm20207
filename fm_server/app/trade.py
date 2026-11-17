@@ -3,6 +3,7 @@ Kabulde iki takas da tek islemde yapilir; sozlesme kosullari (maas, kalan sure, 
 from datetime import timedelta
 from sqlalchemy import select, func
 from . import models, market, config, clock
+from . import finance
 
 MAX_OUT = 3
 EXPIRE_DAYS = 3
@@ -36,6 +37,9 @@ def _validate(db, a, b, give_id, want_id, cash):
     if give_id and (not give or give.club_id != a.id): raise TradeError("not_your_player")
     if _loaned(db, want_id) or (give_id and _loaned(db, give_id)): raise TradeError("loaned_player")
     _squad_ok(db, a, give, want); _squad_ok(db, b, want, give)
+    from . import economy
+    v = lambda p: economy.market_value(p.position, p.abilities, p.age, p.potential)
+    if cash > config.TRADE_MAX_CASH_MULT * max(v(want), v(give) if give else 0): raise TradeError("cash_too_high")     # hesap carpitma/deger aktarimi korumasi
     return give, want
 
 
@@ -65,6 +69,7 @@ def _mine(db, club, tid, side):
     return t
 
 
+@finance.cat("transfer")
 def respond(db, b, tid, accept: bool, season):
     t = _mine(db, b, tid, "to_club"); a = db.get(models.Club, t.from_club)
     from .scheduler import notify
@@ -80,6 +85,8 @@ def respond(db, b, tid, accept: bool, season):
         meta = db.get(models.ClubMeta, cid)
         if meta and pid and meta.captain_id == pid: meta.captain_id = None
     t.status = "accepted"
+    market.record(db, a, "trade_in", want, t.cash, b.name, season, want.wage); market.record(db, b, "trade_out", want, t.cash, a.name, season)
+    if give: market.record(db, b, "trade_in", give, 0, a.name, season, give.wage); market.record(db, a, "trade_out", give, 0, b.name, season)
     for o in db.scalars(select(models.TradeOffer).where(models.TradeOffer.status == "pending", models.TradeOffer.id != t.id,
                         (models.TradeOffer.want_id.in_([want.id] + ([give.id] if give else []))) | (models.TradeOffer.give_id.in_([want.id] + ([give.id] if give else []))))).all():
         o.status = "cancelled"
