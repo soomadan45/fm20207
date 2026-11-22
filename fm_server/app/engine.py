@@ -6,6 +6,7 @@ from . import config, rating
 from .generator import FOCUS
 
 E = config.ENGINE
+OFF_GOAL_P = 0.06          # atilan golun ofsayt nedeniyle iptal olasiligi (penalti haric); gol donusumu 1/(1-p) ile telafi edilir
 PITCH_W, PITCH_H = 105.0, 68.0
 FORMATION_SLOTS = {
     "4-4-2": [(.04, .5)] + [(.22, y) for y in (.15, .38, .62, .85)] + [(.5, y) for y in (.15, .38, .62, .85)] + [(.75, .35), (.75, .65)],
@@ -123,7 +124,7 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
         pc = min(0.95, 2 * E["c0"] * a_val ** E["k"] / (a_val ** E["k"] + d_val ** E["k"]))
         outcome, scorer = "none", None
         if rng.random() < pc:
-            cv = E["conv"] * max(0.6, min(1.5, (a_val / lr[def_s]["gk"]) ** E["gk_exp"])) * fxs[def_s]["conv_opp"]
+            cv = E["conv"] * max(0.6, min(1.5, (a_val / lr[def_s]["gk"]) ** E["gk_exp"])) * fxs[def_s]["conv_opp"] / (1 - OFF_GOAL_P)
             if rng.random() < min(0.9, cv):
                 outcome = "goal"
                 if att_s == "home": hs += 1
@@ -172,6 +173,11 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
                     ip = p.get("inj_p", 0.0)
                     if ip > 0 and p["id"] not in reds and p["id"] not in injd and ir.random() < ip:
                         injd.append(p["id"]); dev.append({"type": "injury", "side": s_, "player": pn(p)})
+        disallowed = None
+        if outcome == "goal" and not pen and random.Random(seed * 811 + half * 13 + i).random() < OFF_GOAL_P:     # ofsayt golu iptal: skor geri alinir
+            disallowed = {"id": scorer["id"], "name": scorer["name"]}; outcome = "none"; scorer = None
+            if att_s == "home": hs -= 1
+            else: as_ -= 1
         if outcome == "goal" and not pen:                       # ayri RNG: sonucu etkilemez
             ar = random.Random(seed * 131 + half * 17 + i)
             if ar.random() < 0.8:
@@ -193,7 +199,11 @@ def play_half(home: TeamSetup, away: TeamSetup, half: int, seed: int, score=(0, 
             keyframes.append({"t": round(i * dur + f * dur, 1), "ball": [round(bx, 1), round(by, 1)],
                               "home": slot_positions(home.formation, [p for p in home.players if p["id"] not in reds] if reds else home.players, half == 1, bx, by, 0.28 if att_s == "home" else 0.12, home.ti.get("line", 0)),
                               "away": slot_positions(away.formation, [p for p in away.players if p["id"] not in reds] if reds else away.players, half != 1, bx, by, 0.28 if att_s == "away" else 0.12, away.ti.get("line", 0))})
-        phases.append({"i": i, "minute": minute, "possession": att_s, "outcome": outcome,
+        xr = random.Random(seed * 419 + half * 7 + i).random()          # ayri RNG: korner / tac / ofsayt sadece "nasil bitti" etiketi, sonuc ayni
+        corner = outcome == "save" and xr < 0.4
+        off = outcome == "none" and (disallowed is not None or random.Random(seed * 313 + half * 11 + i).random() < 0.14)
+        thr = outcome == "none" and not off and xr < 0.16   # ofsayt: ayri RNG, sadece "atak durdu" nedeni (sonuc/denge ayni)
+        phases.append({"i": i, "minute": minute, "possession": att_s, "outcome": outcome, **({"stop": "offside"} if off else ({"stop": "throw_in"} if thr else {})), **({"corner": True} if corner else {}), **({"disallowed": disallowed} if disallowed else {}),
                        "player": {"id": scorer["id"], "name": scorer["name"]} if scorer else None, "assist": assist,
                        "score": [hs, as_], "keyframes": keyframes, **({"disc": dev, "penalty": pen} if ref is not None else {}), **({"acts": acts, "rt": rt} if not light else {})})
     return {**({"referee": ref, "discipline": {"yellows": yel, "reds": reds, "direct": direct, "injured": injd}} if ref is not None else {}),"half": half, "seed": seed, "duration_s": E["half_seconds"], "pitch": [PITCH_W, PITCH_H],

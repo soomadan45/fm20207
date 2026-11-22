@@ -9,7 +9,7 @@ import json
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
-from . import visuals, looks, utourney, community, friendly, activity, ops, club_life, discipline, offline, clock, ratelimit, accounts, config, models, security, league, runner, scheduler, push, market, economy, development, continental, tactics, coach, infra, events, trade, dressing
+from . import eventstream, visuals, looks, utourney, community, friendly, activity, ops, club_life, discipline, offline, clock, ratelimit, accounts, config, models, security, league, runner, scheduler, push, market, economy, development, continental, tactics, coach, infra, events, trade, dressing, rewards, history
 from . import engine as game_engine
 from .db import Base, engine, get_db, SessionLocal
 from . import finance
@@ -597,6 +597,23 @@ def match_events(match_id: int, half: int, user: models.User = Depends(current_u
         raise HTTPException(404, "events_not_ready")
     with open(path) as f:
         return json.load(f)
+
+
+@app.get("/matches/{match_id}/event-stream")
+def match_event_stream(match_id: int, after: int = 0, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    """Ortak olay protokolü: sıralı, tekil seq. Yeniden bağlanan istemci after=<son seq> ile devam eder."""
+    import json, os
+    m = db.get(models.Match, match_id)
+    if not m or after < 0: raise HTTPException(404, "not_found")
+    halves = {}
+    for h in (1, 2):
+        path = runner.event_path(match_id, h)
+        if os.path.exists(path):
+            with open(path) as f: halves[h] = json.load(f)
+    if m.status in ("scheduled", "halftime"): halves.pop(2, None)        # 2. yarı henüz oynanmadı; eski/artık dosya akışı bozmasın
+    if 1 not in halves: raise HTTPException(404, "events_not_ready")
+    ev = eventstream.build(halves, m.status)
+    return {"schema": eventstream.SCHEMA, "match_id": match_id, "status": m.status, "last_seq": ev[-1]["seq"], "events": eventstream.after(ev, after)}
 
 
 @app.post("/admin/matches/{match_id}/half1", dependencies=[Depends(admin_only)])
@@ -1362,8 +1379,8 @@ def alliance_kick(club_id: int, user: models.User = Depends(current_user), db: S
 def looks_photos(ids: str = "", user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     try: want = [int(x) for x in ids.split(",") if x][:80]
     except ValueError: raise HTTPException(422, "bad_ids")
-    rows = db.scalars(select(models.PlayerLook).where(models.PlayerLook.player_id.in_(want), models.PlayerLook.photo.is_not(None))).all() if want else []
-    return {"photos": {r.player_id: r.photo for r in rows}}
+    rows = db.execute(select(models.PlayerLook, models.Player.age).join(models.Player, models.Player.id == models.PlayerLook.player_id).where(models.PlayerLook.player_id.in_(want), models.PlayerLook.photo.is_not(None))).all() if want else []
+    return {"photos": {r.player_id: r.photo for r, age in rows if age >= MIN_PHOTO_AGE}}      # 18 yas alti: fotograf gosterilmez (vektor portre kalir)
 
 
 @app.post("/admin/looks/generate", dependencies=[Depends(admin_only)])
@@ -1380,10 +1397,39 @@ def admin_looks_generate(db: Session = Depends(get_db)):
 @app.get("/admin/looks/export", dependencies=[Depends(admin_only)])
 def admin_looks_export(db: Session = Depends(get_db)):
     import csv, io
-    buf = io.StringIO(); w = csv.writer(buf); w.writerow(["player_id", "name", "position", "age", "prompt", "photo"])
+    buf = io.StringIO(); w = csv.writer(buf); w.writerow(["player_id", "name", "position", "age", "prompt", "photo"])      # 18 yas alti satirlar da var; fotograf girilse de atlanir
     for r, p in db.execute(select(models.PlayerLook, models.Player).join(models.Player, models.Player.id == models.PlayerLook.player_id).order_by(models.PlayerLook.player_id)).all():
         w.writerow([p.id, p.name, p.position, p.age, r.prompt, r.photo or ""])
     return Response(buf.getvalue(), media_type="text/csv; charset=utf-8")
+
+
+MIN_PHOTO_AGE = 18
+
+
+class PhotoImportIn(BaseModel):
+    csv: str = Field(max_length=2_000_000)        # basliklar: player_id,photo (baska sutun olabilir)
+
+
+@app.post("/admin/looks/import", dependencies=[Depends(admin_only)])
+def admin_looks_import(body: PhotoImportIn, db: Session = Depends(get_db)):
+    """Toplu fotograf adresi: export CSV'sinin 'photo' sutunu doldurulup geri yuklenir. 18 yas alti ve gecersiz adresler atlanir."""
+    import csv, io
+    rd = csv.DictReader(io.StringIO(body.csv)); out = {"updated": 0, "cleared": 0, "skipped_minor": 0, "bad": 0, "missing_player": 0}
+    if not rd.fieldnames or "player_id" not in rd.fieldnames or "photo" not in rd.fieldnames: raise HTTPException(422, "bad_csv")
+    for row in rd:
+        try: pid = int(row["player_id"])
+        except (ValueError, TypeError): out["bad"] += 1; continue
+        ph = (row.get("photo") or "").strip()
+        if ph and (len(ph) > 300 or not ph.startswith(("https://", "/"))): out["bad"] += 1; continue
+        p = db.get(models.Player, pid)
+        if not p: out["missing_player"] += 1; continue
+        if ph and p.age < MIN_PHOTO_AGE: out["skipped_minor"] += 1; continue
+        r = db.get(models.PlayerLook, pid)
+        if r is None:
+            d = looks.row(p); r = models.PlayerLook(player_id=pid, look=d["look"], prompt=d["prompt"]); db.add(r)
+        if ph: r.photo = ph; out["updated"] += 1
+        elif r.photo: r.photo = None; out["cleared"] += 1
+    db.commit(); return out
 
 
 class PhotoIn(BaseModel):
@@ -1395,6 +1441,7 @@ def admin_looks_photo(player_id: int, body: PhotoIn, db: Session = Depends(get_d
     if body.photo and not body.photo.startswith(("https://", "/")): raise HTTPException(422, "bad_photo")
     p = db.get(models.Player, player_id)
     if not p: raise HTTPException(404, "no_player")
+    if body.photo and p.age < MIN_PHOTO_AGE: raise HTTPException(422, "minor_no_photo")
     r = db.get(models.PlayerLook, player_id)
     if r is None:
         d = looks.row(p); r = models.PlayerLook(player_id=player_id, look=d["look"], prompt=d["prompt"]); db.add(r)
@@ -1440,6 +1487,7 @@ def admin_visual_del(player_id: int, db: Session = Depends(get_db)):
 class TourIn(BaseModel):
     name: str = Field(min_length=3, max_length=32)
     size: int = 8
+    fmt: str = "knockout"
 
 
 def _te(e): return HTTPException(409 if str(e) not in ("bad_name", "bad_size") else 422, str(e))
@@ -1454,7 +1502,7 @@ def tournaments(user: models.User = Depends(current_user), db: Session = Depends
     opn = db.scalars(select(models.UserTournament).where(models.UserTournament.status == "open").order_by(models.UserTournament.id.desc()).limit(20)).all()
     nm = lambda c: db.get(models.Club, c).name
     return {"available": True, "mine": utourney.view(db, mine, me.id) if mine else None,
-            "open": [{"id": t.id, "name": t.name, "size": t.size, "n": len(utourney.entries(db, t.id)), "creator": nm(t.creator_club_id)} for t in opn],
+            "open": [{"id": t.id, "fmt": utourney.fmt_of(db, t.id), "name": t.name, "size": t.size, "n": len(utourney.entries(db, t.id)), "creator": nm(t.creator_club_id)} for t in opn],
             "done": [{"id": t.id, "name": t.name, "champion": nm(t.champion_club_id)} for t in last]}
 
 
@@ -1467,7 +1515,7 @@ def tournament_get(tid: int, user: models.User = Depends(current_user), db: Sess
 
 @app.post("/tournaments", status_code=201)
 def tournament_create(body: TourIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
-    try: t = utourney.create(db, my_club(user, db), body.name, body.size)
+    try: t = utourney.create(db, my_club(user, db), body.name, body.size, body.fmt)
     except utourney.TourneyError as e: raise _te(e)
     return {"id": t.id}
 
@@ -1874,3 +1922,81 @@ def club_promises(user: models.User = Depends(current_user), db: Session = Depen
 def club_promise(pid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
     c = my_club(user, db); _ops_err(lambda: ops.give_promise(db, c, pid)); db.commit()
     return {"promises": ops.promises(db, c)}
+
+
+# ---- hedefler / odüller / izleme listesi ----
+def _rw_err(fn):
+    try: return fn()
+    except rewards.RewardError as e: raise HTTPException(409, e.code)
+
+
+@app.get("/club/goals")
+def club_goals(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); r = rewards.view(db, c); db.commit(); return r
+
+
+class ClaimIn(BaseModel):
+    key: str = Field(max_length=24)
+
+
+@app.post("/club/goals/claim")
+def club_goals_claim(body: ClaimIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); r = _rw_err(lambda: rewards.claim(db, c, body.key)); db.commit()
+    return {**r, "balance": round(c.balance, 1), "goals": rewards.view(db, c)}
+
+
+@app.get("/club/watchlist")
+def club_watchlist(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); out = []
+    for pid in rewards.watch_ids(db, c):
+        p = db.get(models.Player, pid)
+        if not p: continue
+        L = db.scalar(select(models.Listing).where(models.Listing.player_id == pid, models.Listing.status == "open"))
+        out.append({"id": p.id, "name": p.name, "age": p.age, "position": p.position, "club": (db.get(models.Club, p.club_id).name if p.club_id else "Serbest"),
+                    "ovr": round(economy.ovr(p.position, p.abilities), 1), "value": round(economy.market_value(p.position, p.abilities, p.age, p.potential), 1),
+                    "listed": bool(L), "free": p.club_id is None, "mine": p.club_id == c.id})
+    return {"players": out}
+
+
+@app.post("/club/watchlist/{pid}")
+def club_watch_add(pid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); _rw_err(lambda: rewards.watch_toggle(db, c, pid, True)); db.commit(); return {"ids": rewards.watch_ids(db, c)}
+
+
+@app.delete("/club/watchlist/{pid}")
+def club_watch_del(pid: int, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); _rw_err(lambda: rewards.watch_toggle(db, c, pid, False)); db.commit(); return {"ids": rewards.watch_ids(db, c)}
+
+
+# ---- kulüp özel arma / forma ----
+class StyleIn(BaseModel):
+    hue1: int = Field(ge=0, le=359)
+    hue2: int = Field(ge=0, le=359)
+    pattern: int = Field(ge=0, le=2)
+    crest: int = Field(ge=0, le=3)
+
+
+@app.get("/clubs/styles")
+def clubs_styles(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.execute(select(models.Club.name, models.ClubStyle).join(models.ClubStyle, models.ClubStyle.club_id == models.Club.id).limit(2000)).all()
+    return {"styles": {n: {"h1": st.hue1, "h2": st.hue2, "pat": st.pattern, "crest": st.crest} for n, st in rows}}
+
+
+@app.put("/club/style")
+def club_style(body: StyleIn, user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); st = db.get(models.ClubStyle, c.id)
+    if not st: st = models.ClubStyle(club_id=c.id); db.add(st)
+    st.hue1, st.hue2, st.pattern, st.crest = body.hue1, body.hue2, body.pattern, body.crest
+    db.commit(); return {"style": {"h1": st.hue1, "h2": st.hue2, "pat": st.pattern, "crest": st.crest}}
+
+
+@app.delete("/club/style")
+def club_style_reset(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_club(user, db); st = db.get(models.ClubStyle, c.id)
+    if st: db.delete(st); db.commit()
+    return {"style": None}
+
+
+@app.get("/club/history")
+def club_history(user: models.User = Depends(current_user), db: Session = Depends(get_db)):
+    return history.view(db, my_club(user, db))

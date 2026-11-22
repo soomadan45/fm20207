@@ -11,7 +11,7 @@ from . import models, config, clock
 _CAT: ContextVar[str] = ContextVar("fin_cat", default="other")
 
 # kategori -> (Turkce ad, grup)  grup: income | expense | mixed
-CATS = {"gate": ("Bilet (maç günü)", "income"), "tv": ("TV geliri", "income"), "sponsor": ("Sponsor", "income"), "prize": ("Ödül ve prim", "income"),
+CATS = {"gate": ("Bilet (maç günü)", "income"), "tv": ("TV geliri", "income"), "sponsor": ("Sponsor", "income"), "prize": ("Ödül ve prim", "income"), "reward": ("Günlük ödül ve başarım", "income"),
         "wages": ("Maaşlar", "expense"), "tax": ("Maaş vergisi", "expense"), "upkeep": ("Tesis bakımı", "expense"), "staff": ("Tesis ve personel", "expense"),
         "academy": ("Akademi gideri", "expense"), "facility": ("Yatırım (tesis, personel)", "expense"), "transfer": ("Transfer", "mixed"),
         "loan": ("Kredi", "mixed"), "scout": ("Scout", "expense"), "event": ("Olaylar", "mixed"), "continental": ("Kıtasal", "income"), "start": ("Başlangıç kasası", "income"), "other": ("Diğer", "mixed")}

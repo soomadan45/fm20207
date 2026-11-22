@@ -16,6 +16,12 @@ def _purge_player(db, p):
     for b in db.scalars(select(models.PairBond).where((models.PairBond.player_a == p.id) | (models.PairBond.player_b == p.id))).all():
         db.delete(b)
     db.flush()
+    from sqlalchemy import delete
+    for t in models.Base.metadata.sorted_tables:                      # players'a yabanci anahtarla bagli kalan tum satirlar (disiplin, vb.): PostgreSQL silme sirasi
+        if t.name in ("players", "listings", "bids", "pair_bonds"): continue
+        for fk in t.foreign_keys:
+            if fk.column.table.name == "players" and fk.column.name == "id": db.execute(delete(t).where(fk.parent == p.id))
+    db.flush()
     db.delete(p)
 
 

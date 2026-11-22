@@ -7,7 +7,7 @@ import random
 from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from . import config, models, economy, infra, club_life
+from . import config, models, economy, infra, club_life, history, rewards
 from . import finance
 
 EXPIRE_DAYS = 10
@@ -401,6 +401,46 @@ def _press_draw_res(c, pr, ch, rng):
     return ("Daha fazlasını istedin, takım motive oldu: moral +0.4." if d > 0 else "Daha fazlasını istemen baskı yarattı: moral -0.4."), None
 
 
+def _streak_check(c, rng):
+    n = history.win_streak(c.db, c.club)
+    return (3 + min(n, 8) - 5, {"n": n}) if n >= 5 else None
+
+
+def _streak_res(c, pr, ch, rng):
+    m = c.meta
+    if ch == "bonus":
+        c.club.balance -= 120
+        for p in c.players: _form(p, 0.6)
+        return "Galibiyet primi dağıtıldı (-120): moral +0.6.", None
+    if ch == "fans":
+        c.club.balance -= 100; m.fan_sat = club_life.clamp(m.fan_sat + 5); m.fan_loyalty = club_life.clamp(m.fan_loyalty + 1)
+        return "Seri taraftarla kutlandı (-100): memnuniyet +5, sadakat +1.", None
+    mt = sum(p.personality.get("football_mentality", 10) for p in c.players) / max(1, len(c.players))
+    d = 0.4 if mt >= 11 else 0.1
+    for p in c.players: _form(p, d)
+    return f"Odağı korudun: moral +{d}.", None
+
+
+def _legend_check(c, rng):
+    ls = history.former_legends(c.db, c.club)
+    if not ls: return None
+    p, g = max(ls, key=lambda x: x[1])
+    return 2, {"pid": p.id, "name": p.name, "goals": g}
+
+
+def _legend_res(c, pr, ch, rng):
+    m = c.meta
+    if ch == "invite":
+        c.club.balance -= 60; m.fan_loyalty = club_life.clamp(m.fan_loyalty + 3); m.fan_sat = club_life.clamp(m.fan_sat + 3)
+        return f"{pr['name']} maça konuk edildi (-60): sadakat +3, memnuniyet +3.", None
+    if ch == "watch":
+        try: rewards.watch_toggle(c.db, c.club, pr["pid"], True)
+        except rewards.RewardError: return f"{pr['name']} izleme listene eklenemedi.", None
+        return f"{pr['name']} izleme listene eklendi; piyasada fırsat çıkarsa görürsün.", None
+    m.fan_sat = club_life.clamp(m.fan_sat + 1)
+    return f"{pr['name']}'a teşekkür mesajı gönderdin: taraftar memnuniyeti +1.", None
+
+
 def C(i, label, hint): return {"id": i, "label": label, "hint": hint}
 
 
@@ -457,6 +497,12 @@ EVENTS = {
         body="Kulübün kuruluş yıldönümü geliyor; taraftar bir kutlama bekliyor.", choices=[C("celebrate", "Kutla", "-150; memnuniyet +6, sadakat +2"), C("skip", "Geç", "Maliyet yok")]),
     "ticket_reaction": dict(cat="Taraftar", cd=35, check=_ticket_check, res=_ticket_res, default="keep", title="Bilet fiyatı tepkisi",
         body="Yüksek bilet fiyatı taraftarı rahatsız ediyor.", choices=[C("lower", "Normal'e çek", "Memnuniyet +3, bilet başı gelir düşer"), C("keep", "Yüksek tut", "Memnuniyet -2")]),
+    "win_streak": dict(cat="Taraftar", cd=40, check=_streak_check, res=_streak_res, default="focus", title="Galibiyet serisi",
+        body="Üst üste {n} maç kazandın; şehir seni konuşuyor.", choices=[C("bonus", "Galibiyet primi ver", "-120; moral +0.6"), C("fans", "Taraftarla kutla", "-100; memnuniyet +5, sadakat +1"),
+        C("focus", "Odağı koru", "Maliyet yok; mentalite yüksekse moral +0.4")]),
+    "legend_return": dict(cat="Kulüp", cd=60, check=_legend_check, res=_legend_res, default="thanks", title="Eski efsane anılıyor",
+        body="Kulüp adına {goals} gol atan {name} şimdi başka bir kulüpte; taraftar onu özlemle anıyor.", choices=[C("invite", "Maça konuk et", "-60; sadakat +3, memnuniyet +3"),
+        C("watch", "İzleme listesine ekle", "Geri getirme fırsatını takip et"), C("thanks", "Teşekkür mesajı", "Memnuniyet +1")]),
     "contract_demand": dict(cat="Soyunma odası", cd=60, check=_contract_check, res=_contract_res, default="refuse", title="Sözleşme talebi",
         body="{name}'ın sözleşmesi sezon sonunda bitiyor; uzatma istiyor.", choices=[C("extend", "2 sezon uzat", "Maaş +%20; moral artar"), C("negotiate", "Pazarlık et", "%50: 1 sezon +%10 maaş; aksi hâlde moral düşer"), C("refuse", "Reddet", "Moral düşer; sezon sonunda ayrılabilir")]),
 }

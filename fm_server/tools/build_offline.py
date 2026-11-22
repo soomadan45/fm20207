@@ -45,6 +45,7 @@ def main():
     html = open(ROOT + "/app/static/index.html", encoding="utf-8").read().replace("<script>\n'use strict';", '<script src="shim.js"></script>\n<script>\n\'use strict\';', 1)
     assert "shim.js" in html
     open(out + "/index.html", "w", encoding="utf-8").write(html)
+    os.makedirs(out + "/vendor", exist_ok=True); shutil.copy(ROOT + "/app/static/vendor/three.min.js", out + "/vendor/three.min.js")   # 3B gorunum (tembel yuklenir)
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
     print("tamam:", out, round(size / 1e6, 1), "MB")
 

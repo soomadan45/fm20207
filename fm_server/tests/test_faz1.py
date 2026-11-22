@@ -235,3 +235,44 @@ def test_visual_engine_contract(client):
     assert client.get("/visuals/manifest?ids=abc", headers=hs[0]).status_code == 422
     assert client.delete(f"/admin/visuals/{pid}", headers=ADM).status_code == 200
     assert client.get(f"/visuals/manifest?ids={pid}", headers=hs[0]).json()["players"] == {}
+
+
+def test_private_league_round_robin(client):
+    hs, cs = same_league(client, 4)
+    assert client.post("/tournaments", json={"name": "Ozel Lig", "size": 8, "fmt": "x"}, headers=hs[0]).status_code == 422
+    assert client.post("/tournaments", json={"name": "Ozel Lig", "size": 16, "fmt": "league"}, headers=hs[0]).status_code == 422
+    r = client.post("/tournaments", json={"name": "Ozel Lig", "size": 4, "fmt": "league"}, headers=hs[0]); assert r.status_code == 201, r.text
+    tid = r.json()["id"]
+    for i in (1, 2, 3): assert client.post(f"/tournaments/{tid}/join", headers=hs[i]).status_code == 200
+    v = client.get(f"/tournaments/{tid}", headers=hs[0]).json()
+    assert v["fmt"] == "league" and v["status"] == "running" and [len(r["matches"]) for r in v["rounds"]] == [2, 2, 2]
+    pairs = {frozenset((m["home_id"], m["away_id"])) for r in v["rounds"] for m in r["matches"]}
+    assert len(pairs) == 6                                                                 # herkes herkesle bir kez
+    for r in v["rounds"]:
+        for m in r["matches"]:
+            assert client.post(f"/admin/matches/{m['match_id']}/half1", headers=ADM).status_code == 200
+            assert client.post(f"/admin/matches/{m['match_id']}/half2", headers=ADM).status_code == 200
+    v = client.get(f"/tournaments/{tid}", headers=hs[0]).json()
+    assert v["status"] == "done" and v["table"][0]["club"] == v["champion"] and all(t["p"] == 3 for t in v["table"])
+    assert sum(t["pts"] for t in v["table"]) >= 12 and client.get("/tournaments", headers=hs[0]).json()["mine"] is None
+
+
+def test_looks_bulk_import_and_minor_rule(client):
+    import csv, io
+    hs, cs = same_league(client)
+    client.post("/admin/looks/generate", headers=ADM)
+    rows = list(csv.DictReader(io.StringIO(client.get("/admin/looks/export", headers=ADM).text)))
+    adults = [r for r in rows if int(r["age"]) >= 18][:3]; minors = [r for r in rows if int(r["age"]) < 18][:1]
+    assert adults
+    if minors:
+        assert client.put(f"/admin/looks/{minors[0]['player_id']}", json={"photo": "https://cdn.example/m.jpg"}, headers=ADM).json()["detail"] == "minor_no_photo"
+    lines = ["player_id,photo"] + [f"{r['player_id']},https://cdn.example/{r['player_id']}.jpg" for r in adults] + [f"{minors[0]['player_id']},https://cdn.example/m.jpg"] * bool(minors) + ["x,https://a/b.jpg", f"{adults[0]['player_id']},http://bad"]
+    assert client.post("/admin/looks/import", json={"csv": "\n".join(lines)}).status_code == 403
+    res = client.post("/admin/looks/import", json={"csv": "\n".join(lines)}, headers=ADM).json()
+    assert res["updated"] == len(adults) and res["skipped_minor"] == len(minors) and res["bad"] == 2
+    assert client.post("/admin/looks/import", json={"csv": "a,b\n1,2"}, headers=ADM).status_code == 422
+    ids = ",".join(r["player_id"] for r in adults + minors)
+    got = client.get(f"/looks?ids={ids}", headers=hs[0]).json()["photos"]
+    assert set(got) == {r["player_id"] for r in adults}
+    res = client.post("/admin/looks/import", json={"csv": f"player_id,photo\n{adults[0]['player_id']},"}, headers=ADM).json()
+    assert res["cleared"] == 1

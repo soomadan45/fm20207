@@ -695,6 +695,13 @@ class TournamentEntry(Base):
     out_round: Mapped[int | None] = mapped_column(Integer, nullable=True)   # elendigi tur
 
 
+class TournamentFormat(Base):
+    """Kullanici turnuvasi bicimi: yoksa 'knockout'; 'league' = herkes herkesle tek devre (ozel lig)."""
+    __tablename__ = "tournament_formats"
+    tournament_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    fmt: Mapped[str] = mapped_column(String(10))
+
+
 class TournamentMatch(Base):
     __tablename__ = "tournament_matches"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -720,3 +727,33 @@ class PlayerVisual(Base):
     visual_version: Mapped[int] = mapped_column(Integer, default=1)
     status: Mapped[str] = mapped_column(String(12), default="draft")  # draft | approved
     manifest: Mapped[dict] = mapped_column(JSON, default=dict)  # {"base": url, "kits": {...}, "anims": {...}, "model3d": url}
+
+
+class RewardClaim(Base):
+    """Alinan odul kaydi (gunluk giris, gorev, basarim). (kulup, anahtar, donem) benzersiz: iki kez alinamaz."""
+    __tablename__ = "reward_claims"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), index=True)
+    key: Mapped[str] = mapped_column(String(24))
+    period: Mapped[str] = mapped_column(String(24))
+    amount: Mapped[float] = mapped_column(Float, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+    __table_args__ = (UniqueConstraint("club_id", "key", "period"),)
+
+
+class Watch(Base):
+    """Izleme listesi: kulubun takip ettigi (baska kulupteki/serbest) oyuncular."""
+    __tablename__ = "watchlist"
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), primary_key=True)
+    player_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+
+
+class ClubStyle(Base):
+    """Kulup ozel arma/forma gorunumu (ucretsiz kisisellestirme). Yoksa kulup adindan turetilen varsayilan gecerli."""
+    __tablename__ = "club_styles"
+    club_id: Mapped[int] = mapped_column(ForeignKey("clubs.id"), primary_key=True)
+    hue1: Mapped[int] = mapped_column(Integer, default=0)       # birincil renk tonu 0-359
+    hue2: Mapped[int] = mapped_column(Integer, default=0)       # ikincil renk tonu 0-359
+    pattern: Mapped[int] = mapped_column(Integer, default=0)    # forma deseni 0-2
+    crest: Mapped[int] = mapped_column(Integer, default=0)      # arma bicimi 0-3
